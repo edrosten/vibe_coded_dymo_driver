@@ -1,0 +1,14 @@
+# A user unit: it runs as the person logged in, not as root.
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now dymo-printer-app
+# "make install" fills in the path to the program.
+[Unit]
+Description=DYMO Rhino and XTL label printers (IPP printer application)
+
+[Service]
+ExecStart=@BINDIR@/dymo-printer-app server -o log-file=- -o log-level=info
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
