@@ -6,7 +6,7 @@ Labels: **FACT** = the decompiled code literally does this; **INFERENCE** = inte
 
 Sources: Ghidra C/asm for both architectures, objdump i386, capstone re-disassembly of the regions
 Ghidra skipped (amd64 0x70001ec0, 0x700020f0-0x70002160, 0x70002b10-0x70002fe5; i386 0x700017ca-0x70001853,
-0x7000190c-0x700019ec), pefile dumps of the data. Scripts: `/tmp/claude-1000/s/455369131167/scratchpad/re/xtl_render/`
+0x7000190c-0x700019ec), pefile dumps of the data. Scripts: `docs/analysis/scripts/xtl_render/`
 (`dis.py`, `dump.py`, `cfg.py`, `gpd.py`, `enc.py` = a Python model of the encoder that generated section 8).
 
 Addresses are written `i386 / amd64` and are for **xtl300.dll** (image base 0x70000000 in all four DLLs).
@@ -513,7 +513,7 @@ The same job on an XTL 500 differs only by `01 05` inserted before the final `01
 Second-pass check by a different analyst, 2027-01-01. Static only; nothing is hardware-confirmed.
 Method: each claim was re-derived from the i386 objdump listing (`objdump/xtl300.i386.asm`) and the amd64
 Ghidra C / capstone, not from the text above; data was re-read from all four raw DLLs with pefile; both GPDs
-were re-parsed. Scripts: `/tmp/claude-1000/s/455369131167/scratchpad/re/xtl_render_verify/` (`d.py` data
+were re-parsed. Scripts: `docs/analysis/scripts/xtl_render_verify/` (`d.py` data
 dumps, `s.py` GPD table, `c.py` capstone, `enc.py` independent encoder model).
 
 ### V1. Verdicts

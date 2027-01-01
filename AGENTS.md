@@ -102,44 +102,52 @@ Kept in `third_party/` (gitignored). Re-download with `curl -L -A Mozilla/5.0`.
 | DYMO ID 1.5.1 | `https://download.dymo.com/dymo/Software/DYMOID_1.5.1/DYMOIDSetup.1.5.1.exe` | `a11501869fed22777106984731f78aa77fdc09b48bffaa5796989d6fbd7d60cd` |
 | Rhino Connect 1.4.0.412 | `https://download.dymo.com/dymo/Software/Rhino/RHINOConnectSoftware-1.4.0.412.exe` | `149b8d82c67ac70657876cd94500e3b7e7c4bec4b9de17a48c170263d3a37158` |
 
-### Unpacking DYMO ID 1.6.180
+### Unpacking and decompiling DYMO ID 1.6.180
 
-It is a WiX Burn bundle: PE stub, then a small UX cabinet, then the attached
-cabinet holding the MSIs.
+`tools/redo_analysis.sh` does all of it and is the recipe of record: read it
+for the details. It was run from scratch into an empty directory on
+2027-01-01 and its output compared with what the analysis was done from: the
+unpacked files, all Ghidra output, all objdump output and all ILSpy C# came
+out identical (project files differ only in recorded paths).
 
-```bash
-# find the two "MSCF" cabinet headers; the second is the attached container
-python3 -I -c "import re,sys; d=open(sys.argv[1],'rb').read(); print([hex(m.start()) for m in re.finditer(b'MSCF\\x00\\x00\\x00\\x00', d)])" DYMOIDSetup.1.6.180.exe
-# -> ['0xf1c00', '0x20fe48'] for this build
-tail -c +$((0x20fe48+1)) DYMOIDSetup.1.6.180.exe > attached.cab
-7z x attached.cab a4            # a4 = "DYMO ID.x64.msi", a5 = the x86 MSI
-msiextract -C msi a4            # from the msitools package
-python3 -I tools/extract_dotnet_bundle.py "msi/PFiles64/DYMO/DYMO ID/DYMOID.exe" dymoid_bundle
-```
-
-`DYMOID.exe` is a .NET 10 single-file bundle (618 files);
-`tools/extract_dotnet_bundle.py` unpacks it.
-
-### Decompiling
-
-Output goes to `third_party/decomp/` (gitignored; never commit it).
+One trap, which that run found: `ilspycmd` needs the `dotnet` command on
+`PATH`, not just `DOTNET_ROOT`. Without it there is no error, but the C# is
+much worse (every class "extends Object", compiler-generated code left in).
+The script puts `$DOTNET_ROOT` on `PATH` itself.
 
 ```bash
-# native driver DLLs -> decompiled C and a listing, one pair of files per DLL
-D="third_party/dymo_id_1.6.180/x/attached/msi/PFiles64/DYMO/DYMO ID/Drivers"
-<ghidra>/support/analyzeHeadless /tmp/ghidra_proj drv_amd64 \
-  -import "$D/Rhino/amd64/rhino6000.dll" "$D/Rhino/amd64/rhino6000mon.dll" \
-          "$D/XTL/amd64/xtl300.dll" "$D/XTL/amd64/xtl300_mon.dll" \
-  -scriptPath "$PWD/tools/ghidra" -postScript ExportDecomp.java "$PWD/third_party/decomp/ghidra/amd64" \
-  -deleteProject
-# .NET and C++/CLI libraries -> one C# file per type
-ilspycmd -p -o third_party/decomp/ilspy/RhinoComLibrary -r <bundle dir> <bundle dir>/RhinoComLibrary.dll
+GHIDRA=<ghidra dir> ILSPYCMD=<path to ilspycmd> DOTNET_ROOT=<sdk dir> tools/redo_analysis.sh
 ```
+
+What it does, under `third_party/` (gitignored; never commit it):
+
+1. Downloads the installer and checks its SHA-256.
+2. Unpacks it. It is a WiX Burn bundle: PE stub, a small UX cabinet, then the
+   cabinet holding the MSIs (second `MSCF` header, at `0x20fe48` in this
+   build). `7z` takes `a4` (the x64 MSI) out of that, `msiextract` unpacks the
+   MSI to `dymo_id_1.6.180/x/attached/msi/`, and
+   `tools/extract_dotnet_bundle.py` unpacks `DYMOID.exe` (a .NET 10
+   single-file bundle) to `dymo_id_1.6.180/x/dymoid_bundle/`.
+3. Ghidra, headless, with `tools/ghidra/ExportDecomp.java`: decompiled C and a
+   listing per DLL into `decomp/ghidra/{amd64,i386}/` for `rhino6000`,
+   `rhino6000mon`, `rhino6500`, `rhino6500mon`, `xtl300`, `xtl300_mon`,
+   `xtl500`, `xtl500_mon`, `lmui`; and into `decomp/ghidra/bundle/` for the
+   native half of `XTLCommunicationLibrary.dll`.
+4. `objdump -d -M intel --no-show-raw-insn` of seven 32-bit driver DLLs into `decomp/objdump/`
+   (Ghidra misses some functions reached only through tables).
+5. `ilspycmd -p` of thirteen .NET libraries into `decomp/ilspy/<name>/`,
+   among them `RhinoComLibrary`, `XTLCommunicationLibrary`,
+   `DYMO.DLS.Runtime` (print loop, and the embedded XML tables of papers and
+   cartridges), `DYMO.Rhino.Services`, `DYMO.Printing.Windows`.
 
 The i386 and amd64 builds of each DLL are the same source; reading both is a
 good cross-check when the decompiler output is unclear. `rhino6500.dll` and
 `xtl500.dll` decompile to the same code as their siblings and differ only in
 data tables.
+
+The analysis itself (reading the output and writing `docs/analysis/`) was
+done by one agent per binary, each followed by a second agent told to
+re-derive and refute the first one's claims from the other architecture.
 
 DYMO ID 1.5.1 is an InstallShield "ISSetupStream" installer (not unpacked yet;
 the format is the one handled by the open-source ISx tool). Rhino Connect
@@ -313,12 +321,15 @@ These are outside the repo and have to be recreated elsewhere.
   3.13) with `capstone pefile dnfile pyusb olefile` for disassembly and PE/.NET
   parsing.
 - Already present: `7z`, `cabextract`, `unshield`, `objdump`, `gdb`.
-- Ghidra 12.2 (official NSA GitHub release zip) for the native driver DLLs. It
+- Ghidra 12.2
+  (`https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip`)
+  for the native driver DLLs. It
   needs **JDK 25**; the system has 21, so a Temurin 25 tarball from
-  `api.adoptium.net` was unpacked to scratch and named in
+  `https://api.adoptium.net/v3/binary/latest/25/ga/linux/x64/jdk/hotspot/normal/eclipse` was unpacked to scratch and named in
   `<ghidra>/support/launch.properties` as `JAVA_HOME_OVERRIDE=<jdk dir>`
   (without it, headless mode dies with "Unable to prompt user for JDK path").
-- .NET SDK 8.0.428 tarball from `builds.dotnet.microsoft.com` unpacked to a
+- .NET SDK 8.0.428 tarball
+  (`https://builds.dotnet.microsoft.com/dotnet/Sdk/8.0.428/dotnet-sdk-8.0.428-linux-x64.tar.gz`) unpacked to a
   scratch directory, then
   `dotnet tool install ilspycmd --version 9.1.0.7988 --tool-path <dir>`.
   The newest ilspycmd refuses to install on SDK 8 ("Format version is higher

@@ -6,7 +6,7 @@ Labels: **FACT** = decompiled fact (the code literally does this), **INF** = inf
 
 Sources: Ghidra C/asm (`third_party/decomp/ghidra/{i386,amd64}/rhino6000mon.dll.{c,asm}`),
 objdump (`third_party/decomp/objdump/rhino6000mon.i386.asm`), raw DLLs read with pefile
-(script: `/tmp/claude-1000/s/455369131167/scratchpad/re/rhino_monitor/dump.py`).
+(script: `docs/analysis/scripts/rhino_monitor/dump.py`).
 Addresses are i386 unless marked (amd64). Image base 0x70000000 in both builds.
 
 ## 0. Headline results
@@ -290,7 +290,7 @@ Comparison with the third-party capture in the prior-art file (16 zeros, poll, b
 
 ## Independent verification
 
-Done 2027-01-01 by a second reader, static analysis only, nothing hardware-confirmed. Method: re-read the i386 Ghidra C, then checked each point against the amd64 Ghidra C (helpers inlined there, so it is a genuinely separate view) and the i386 objdump listing; tables and strings re-read from the raw DLLs with pefile. Scripts: `/tmp/claude-1000/s/455369131167/scratchpad/re/rhino_monitor_verify/v.py` (tables, strings, EOJ references) and `/tmp/claude-1000/s/455369131167/scratchpad/re/rhino_monitor_verify/sim.py` (my own model of WritePort + scanner, used for the worked example).
+Done 2027-01-01 by a second reader, static analysis only, nothing hardware-confirmed. Method: re-read the i386 Ghidra C, then checked each point against the amd64 Ghidra C (helpers inlined there, so it is a genuinely separate view) and the i386 objdump listing; tables and strings re-read from the raw DLLs with pefile. Scripts: `docs/analysis/scripts/rhino_monitor_verify/v.py` (tables, strings, EOJ references) and `docs/analysis/scripts/rhino_monitor_verify/sim.py` (my own model of WritePort + scanner, used for the worked example).
 
 **Result: no claim refuted. No byte, length, bit mask, order or timeout in the report is wrong.** A few gaps and one open question closed, listed below.
 

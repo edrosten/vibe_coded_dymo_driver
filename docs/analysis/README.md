@@ -2,13 +2,18 @@
 
 The detailed notes behind `../PROTOCOL.md`: one report per part of DYMO's
 Windows software, written on 2027-01-01 from the decompiled binaries. Each was
-written by one reader and most have an "Independent verification" section by a
-second (`xtl_app.md` has none).
+written by one reader and ends with an "Independent verification" section by
+a second.
 
 These are our own descriptions. DYMO's binaries and the decompiler output are
-not in the repository; `AGENTS.md` says how to recreate them. Paths under
-`/tmp/.../scratchpad` and `third_party/` in the reports refer to the machine
-the analysis was done on.
+not in the repository; `tools/redo_analysis.sh` recreates them under
+`third_party/`, which is where the paths in the reports point.
+
+`scripts/` holds the small Python helpers the analysts wrote (table dumps,
+re-disassembly, models of the encoders), one directory per report or
+verification pass. They need `pefile`, `capstone` and `dnfile`, must be run
+with `python3 -I`, and have the path of the unpacked DYMO files written in
+near the top: change it to suit.
 
 | Report | Covers |
 | --- | --- |

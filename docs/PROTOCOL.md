@@ -11,9 +11,8 @@ statement says where it comes from:
   these was derived by one reader and then checked by a second, independent
   one: for the driver DLLs from the other CPU architecture's build, for the
   .NET libraries from the raw CIL, and for data files by reading them again.
-  The one exception is the XTL application library
-  (`XTLCommunicationLibrary.dll`: status field names, cartridge query, print
-  control, HID), which has had a single reader so far.
+  The XTL application library exists for one architecture only, so it was
+  checked against a separate disassembly of the same file.
 - **[public]** reported by someone else who tested on hardware (original
   Rhino 6000 only). Sources are listed at the end.
 - **[inferred]** our interpretation. The bytes are known; the meaning is a guess.

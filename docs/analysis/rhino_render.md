@@ -3,7 +3,7 @@
 Internal working document. Static analysis only; nothing here has been tried on a printer.
 Labels: **FACT** = the decompiled code / file literally says this. **INFERENCE** = interpretation. **UNKNOWN** = not determinable from these files.
 
-Sources: Ghidra C + objdump of the i386 builds (addresses below are i386 unless marked `amd64:`), cross-checked against the amd64 Ghidra C; tables read with pefile from the raw DLLs (script: `/tmp/claude-1000/s/455369131167/scratchpad/re/rhino_render/dump.py`, `amd.py`). An independent re-implementation of the encoder used to produce the hex examples is `/tmp/claude-1000/s/455369131167/scratchpad/re/rhino_render/sim.py` (scratch, may be cleaned up; the pseudo-code in section 8 is the same logic).
+Sources: Ghidra C + objdump of the i386 builds (addresses below are i386 unless marked `amd64:`), cross-checked against the amd64 Ghidra C; tables read with pefile from the raw DLLs (script: `docs/analysis/scripts/rhino_render/dump.py`, `amd.py`). An independent re-implementation of the encoder used to produce the hex examples is `docs/analysis/scripts/rhino_render/sim.py` (scratch, may be cleaned up; the pseudo-code in section 8 is the same logic).
 
 SHA-256: i386 rhino6000.dll `f0e36f6b...5245`, i386 rhino6500.dll `cb755047...82a2`, amd64 rhino6000.dll `e7a86996...b7b5`, amd64 rhino6500.dll `9c66787f...49dc`. PE timestamps 0x46d5d7d0..eb (2007-08-29).
 
@@ -357,7 +357,7 @@ Variants (same image):
 
 ## Independent verification
 
-Second-pass check by a different analyst, 2027-01-01. Static only; nothing hardware-tested. Method: re-read the i386 Ghidra C for every function cited, checked the points the decompiler hides against the i386 objdump listing, cross-read the amd64 Ghidra C for the encoder / shifter / FilterGraphics / StartDoc hook, re-dumped every table, string pointer, the hook table and the vtable from the four raw DLLs with pefile, re-read both GPDs, and re-implemented the encoder from the decompiled C without looking at the author's sim.py. Scripts: `/tmp/claude-1000/s/455369131167/scratchpad/re/verify_rhino_render/dump.py`, `str.py`, `sim2.py`.
+Second-pass check by a different analyst, 2027-01-01. Static only; nothing hardware-tested. Method: re-read the i386 Ghidra C for every function cited, checked the points the decompiler hides against the i386 objdump listing, cross-read the amd64 Ghidra C for the encoder / shifter / FilterGraphics / StartDoc hook, re-dumped every table, string pointer, the hook table and the vtable from the four raw DLLs with pefile, re-read both GPDs, and re-implemented the encoder from the decompiled C without looking at the author's sim.py. Scripts: `docs/analysis/scripts/verify_rhino_render/dump.py`, `str.py`, `sim2.py`.
 
 Overall: I found **no wrong byte, table value, bit order or sequence step**. The corrections below are about one imprecise description (negative shift), inferences that are weaker than stated, and behaviour the report does not mention.
 

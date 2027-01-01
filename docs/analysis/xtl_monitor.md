@@ -315,7 +315,7 @@ EndDocPort:              (nothing on the wire; no read)
 Second pass by a different reader, 2027-01-01. Static analysis only; nothing is hardware-confirmed.
 Method: each claim was re-derived from the i386 objdump listing (`objdump/xtl300_mon.i386.asm`),
 cross-checked against the amd64 Ghidra C (`ghidra/amd64/xtl300_mon.dll.c`), and data was re-read
-from the raw DLLs with pefile (scripts in `/tmp/claude-1000/s/455369131167/scratchpad/re/xtl_mon_verify/`).
+from the raw DLLs with pefile (scripts in `docs/analysis/scripts/xtl_mon_verify/`).
 
 ### Verdicts
 

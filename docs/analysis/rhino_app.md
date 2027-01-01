@@ -12,7 +12,7 @@ Sources (all under `third_party/`):
   The DLL is pure IL for everything quoted here (no native bodies needed), built from
   `D:\a\DYMO.ID.RhinoComLibrary\...\net10.0\RhinoComLibrary.pdb`.
 - `DLS` = `DYMO.DLS.Runtime.dll` from the app bundle. It was not in the shared ILSpy output; I decompiled
-  it to `/tmp/claude-1000/s/455369131167/scratchpad/re/rhino_app/ilspy_dls/` (scratch, may vanish; re-run
+  it to `docs/analysis/scripts/rhino_app/ilspy_dls/` (scratch, may vanish; re-run
   `ilspycmd -p -o <dir> DYMO.DLS.Runtime.dll`).
 - `PW` = `decomp/ilspy/DYMO.Printing.Windows/`, `RC` = `.../DYMO.Rhino.Common/`, `RS` = `.../DYMO.Rhino.Services/`,
   `PWB` = `.../DYMO.Printer.Windows.Base/`.
@@ -424,7 +424,7 @@ cycles UNKNOWN).
 Second pass by a different reader, 2027-01-01. Static only; nothing hardware-tested. Method: re-read the
 cited IL-level C# in `decomp/ilspy/RhinoComLibrary/-Module-.cs` and `dymo.rcl/ManagedRhinoDeviceGateway.cs`,
 then re-read the **raw CIL bytes** of the key methods out of `dymoid_bundle/RhinoComLibrary.dll` with dnfile
-(script: `/tmp/claude-1000/s/455369131167/scratchpad/re/verify_rhino_app/il.py`), since this DLL exists in one
+(script: `docs/analysis/scripts/verify_rhino_app/il.py`), since this DLL exists in one
 architecture only and has no second build to cross-check against. Shipped data (GPD, INF, MSI Registry
 table, DLS XML) was re-read directly. I enumerated every call site of `CUsb::WriteDevice(Ex)`,
 `ReadDevice(Ex)`, `WriteCommand` and `SendCommandScalar` in `-Module-.cs` (lines 4641-4979 and 78142-78301

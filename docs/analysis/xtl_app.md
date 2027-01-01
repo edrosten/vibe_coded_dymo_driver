@@ -7,12 +7,12 @@ Sources (DYMO ID 1.6.180):
 
 - `XTLCommunicationLibrary.dll` (amd64, image base 0x180000000, C++/CLI mixed mode). Native part
   decompiled for this report with Ghidra 12.2 into
-  `/tmp/claude-1000/s/455369131167/scratchpad/re/xtl_app/out/XTLCommunicationLibrary.dll.{c,asm}`
+  `third_party/decomp/ghidra/bundle/XTLCommunicationLibrary.dll.{c,asm}`
   (scratch; regenerate with `tools/ghidra/ExportDecomp.java`). Function addresses below are
   virtual addresses in that DLL. Managed part: `third_party/decomp/ilspy/XTLCommunicationLibrary/`.
   Native method addresses were taken from the .NET MethodDef RVAs (dnfile).
 - `DYMO.DLS.Runtime.dll` (pure .NET; decompiled for this report with ilspycmd into
-  `/tmp/claude-1000/s/455369131167/scratchpad/re/xtl_app/ilspy/DYMO.DLS.Runtime/`, including its
+  `third_party/decomp/ilspy/DYMO.DLS.Runtime/`, including its
   embedded `CassetteInfo.xml`, `resources/virtualpapers.xml`, `resources/labels.xml`,
   `DYMOPrintingSupport.xml`). This assembly holds the real print loop and print-ticket code.
 - `third_party/decomp/ilspy/{DYMO.Printing.Windows, DYMO.Printer.Windows.Base, DYMO.Rhino.Common,
@@ -739,7 +739,7 @@ Second pass by a different analyst, 2027-01-01. Static only; nothing hardware-co
 `XTLCommunicationLibrary.dll` exists only as amd64 (SHA-256 `ac6cfb0d...3846e17`), so the
 "other architecture" check was replaced by: Ghidra C (scratch `re/xtl_app/out/`) against my own
 capstone disassembly of the raw DLL, pefile reads of tables/vtables, dnfile MethodDef RVAs, and
-the ILSpy C#. Scripts: `/tmp/claude-1000/s/455369131167/scratchpad/re/xtl_app_verify/{dis.py,vt.py}`.
+the ILSpy C#. Scripts: `docs/analysis/scripts/xtl_app_verify/{dis.py,vt.py}`.
 
 ### Verdicts
 
