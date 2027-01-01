@@ -35,7 +35,8 @@ that same pair of pipes, not a side channel [code: `RhinoComLibrary.dll`,
 | Rhino 6000 | `0922:0016` [public] | printer 07/01/02, bulk OUT `0x02`, bulk IN `0x82` [public] |
 | Rhino 6000+ | `0922:0016` [public, one unconfirmed report]; DYMO ID has a single Rhino product id constant, 0x0016 [code: `DYMO.Printer.Windows.Base`, `Usb/PID.cs`] | expected as above |
 | Rhino 6500 | [unknown] | expected as above |
-| XTL 300 / 500 | `0922:0024` "DYMO XTL" [public, one `lsusb -v` dump, model not stated] | printer 07/01/02 (bulk OUT `0x01`, IN `0x81`) plus a HID interface (interrupt IN `0x82`, 8 bytes) whose purpose is [unknown]; DYMO's print path does not use it |
+| XTL 300 | `0922:0024` [code: `XTLCommunicationLibrary.dll`, model table built at `0x180007540`] [public: one `lsusb -v` dump] | printer 07/01/02 (bulk OUT `0x01`, IN `0x81`) plus a HID interface (interrupt IN `0x82`, 8 bytes) [public]. The HID interface only reports status changes; nothing is ever written to it [code] |
+| XTL 500 | `0922:0025` [code: same table] | expected as the 300 |
 
 The Rhino 6000+ has no driver of its own. DYMO ID drives it through the
 "RHINO 6000" Windows driver, and that driver is only bound to the hardware id
@@ -226,8 +227,9 @@ printer, unless marked otherwise.
 - Everything the host sends is wrapped in frames with a 7-byte header.
 - Inside the print-data frames is a stream of `01 xx` commands. Raster goes
   one head line at a time, uncompressed, most significant bit first, 1 = dot.
-- The host does not position the picture on the tape. It says how many bytes
-  wide its lines are and the printer does the rest [inferred].
+- The driver does not position lines on the tape. It says how many bytes
+  wide they are and the printer does the rest [inferred].
+- The printer reports which cartridge is loaded, by part number.
 - The XTL 300 and 500 run the same code. The 500 additionally gets a cut
   command.
 
@@ -255,22 +257,77 @@ command can straddle two frames and the printer must cope with that
 
 ### Status
 
-Request: `C3 00 00 00 09 60 10 01 80`. DYMO then reads 17 bytes (waiting up to
-2 s) and looks only at bytes 9, 10 and 11, called `s0`, `s1`, `s2` here
-[code: `xtl300_mon.dll` `0x70001776`, `0x70001b0c`]. The first 9 bytes are
-never examined; presumably a 7-byte frame header and two more bytes [inferred].
+Request: `C3 00 00 00 09 60 10 01 80`. Reply, 17 bytes:
 
-| Test | DYMO's reaction |
-| --- | --- |
-| `s0 & 0x10`, or `(s0 & 0x0C) == 0x04` | "Please insert a tape cassette"; ask again every 100 ms |
-| `(s0 & 0x03) == 0x02` | "Battery level is too low to print" |
-| `(s1 & 0x38) == 0x30` | "There is a label blocking the tape exit slot" |
-| `(s2 & 0x07)` is 2 or 3 | busy [inferred]: wait 500 ms and ask again, no message |
-| `(s2 & 0x07) == 7` | "There was an error when printing" |
+```
+C3 00 00 00 11 ?? ??   ?? 80   d0 d1 d2 d3 d4 d5 d6 d7
+```
 
-No reply within 2 s counts as "go ahead". The monitor does this once, before
-the first data of a job. It reads nothing afterwards and sends nothing at the
-end of a normal job.
+DYMO's application reads the 7-byte header first, requires `C3`, takes the
+length from it, then requires the second payload byte to be `80`
+[code: `XTLCommunicationLibrary.dll` `0x18000d4c0`, `0x18000c590`]. The bytes
+shown as `??` are never checked.
+
+Fields, with the names DYMO's own code gives the values
+[code: decoder at `0x1800055c0`; names from `ManagedXTLDeviceGateway`]:
+
+| Field | Bits | Values |
+| --- | --- | --- |
+| power | d0 bits 1:0 | 0 ok, 1 critical error, 2 not enough power to print |
+| cassette door | d0 bits 3:2 | 0 closed, 1 open, 3 error |
+| cassette | d0 bits 5:4 | 0 present, 1 absent, 2 new, 3 error |
+| print head | d0 bits 7:6 | 0 ok, 1 disabled, 2 overheated, 3 error |
+| cutter | d1 bits 2:0 | 0 idle, 1 moving, 2 not fitted, 6 jam, 7 error |
+| label | d1 bits 5:3 | 0 ok, 1 low, 2 critically low, 3 out of tape, 6 jam, 7 error |
+| cassette memory | d1 bits 7:6 | 0 ok, 1 disabled, 3 error |
+| printing | d2 bits 2:0 | 0 idle, 1 cancelled, 2 printing, 3 paused, 4 finished, 7 error |
+| external power | d2 bits 4:3 | 0 none, 1 present, 3 error |
+| battery | d2 bits 7:5 | 0 high, 1 medium, 2 low, 3 critically low, 4 empty, 5 no battery, 7 error |
+| charging | d3 bits 1:0 | 0 idle, 1 charging, 3 error |
+| label number | d6 + 256 x d7 | label to resume from after an interruption |
+
+d3 bits 6:2, d4 and d5 are [unknown].
+
+Before a job the Windows language monitor sends this request and waits
+[code: `xtl300_mon.dll` `0x70001b0c`] while the cassette is absent or in
+error, or the door is open (asking again every 100 ms), and while printing is
+2 or 3 (every 500 ms). It refuses the job on power = 2, label = 6 or
+printing = 7. No reply within 2 s counts as "go ahead". It reads nothing
+afterwards and sends nothing at the end of a normal job.
+
+Whether the printer answers a status request in the middle of a job is
+[unknown]; DYMO's software never asks then.
+
+### Which cartridge is loaded
+
+Request: `C3 00 00 00 09 60 10 01 47`. Reply: the 7-byte header, then `?? 47`,
+then a 128-byte copy of the cartridge's memory chip (or a 3-byte payload when
+there is nothing to read) [code: `XTLCommunicationLibrary.dll` `0x18000ce40`].
+
+Bytes 1 to 7 of those 128 are the cartridge's DYMO part number as seven ASCII
+digits, for example `1868810` [code: `0x180011fb0`]. The other 121 bytes are
+[unknown]. DYMO ID looks the part number up in a table of its own to get the
+width and the kind of material (tape, heat-shrink tube, pre-sized labels); the
+printer does not report a width as such. Our copy of that table is in
+`src/dymo.hpp`.
+
+### Other commands on the same pipe
+
+| Frame | Meaning | Source |
+| --- | --- | --- |
+| `C3 00 00 00 0C 60 10 01 50 cc 00 00` | print control: `cc` = `04` cut, `0A` feed, `01` resume, `03` clear error, `0F` clear cutter jam. The printer sends a reply frame, which DYMO reads and ignores; DYMO then waits 5 s | [code: `0x18000c9d0`] |
+| `C3 00 00 00 09 60 07 01 39` | version query | [code: `0x180010f40`] |
+
+File transfer, firmware update and reboot also exist (frame types `04` and
+`06`) and are not described here.
+
+### The HID interface
+
+The printer pushes an 8-byte input report when its status changes: report id
+`01`, then d0 d1 d2 d3 d5 d6 d7 of the status above (d4 is left out). A report
+whose sixth byte is `F0` means "job finished" [inferred]
+[code: `XTLCommunicationLibrary.dll` `0x1800096c0`]. A driver does not need
+this interface.
 
 ### Print stream
 
@@ -280,7 +337,7 @@ end of a normal job.
 | Bytes | When | Meaning [inferred] |
 | --- | --- | --- |
 | `01 1E` | first thing in the job | start of job |
-| `01 08 j0 j1 j2 j3` | next | job id, little-endian (Windows uses its spooler job number) |
+| `01 08 j0 j1 j2 j3` | next | job id, little-endian (Windows means to send its spooler job number; the cancel frame refers to it) |
 | `01 03 lo hi 00 00` | before the first non-blank line of each page | feed before printing, in 1/100 mm: the blank lines at the top of the page converted to 1/100 mm, plus 600 for continuous tape |
 | `01 04 98 00 00 00` | straight after `01 03` | constant 152 = 1.52 mm; which margin it sets is [unknown] |
 | `01 0C w 00` | after `01 04`, first page only | `w` = bytes in a full-width line |
@@ -319,14 +376,38 @@ all of it carried in `C3 ... 60 11` frames, after one status request.
   pixel of each line is at the **bottom** of the text [inferred from how
   Windows rotates landscape pages; the same reasoning gives the right answer
   for the Rhino, where the orientation is known from hardware].
-- The line width is whatever page width the application chose; the plug-in
-  has no table of tape widths. The fixed paper sizes in `xtl300.gpd` give, for
-  continuous tape: 6 mm 56 dots, 9 mm 90, 12 mm 99, 19 mm 182, 24 mm 241; and
-  for continuous heat-shrink tube: 6 mm 45, 12 mm 99, 24 mm 241. The largest
-  line the XTL 300 driver will produce is 256 dots (32 bytes); the XTL 500,
-  672 dots.
-- How the printer places a line of `w` bytes on the tape (centred, or from
-  one edge) is [unknown].
+- The plug-in has no table of tape widths; a line is as wide as the page the
+  application asked for. How the printer places a line of `w` bytes on the
+  tape is [unknown]. The fixed paper sizes in `xtl300.gpd` all have their
+  printable width centred on the tape, and the driver sends only the
+  printable part, so the printer most likely centres the line [inferred].
+
+What DYMO ID does on an XTL 300 [code: `DYMO.DLS.Runtime` `DZPrintTicket`,
+`virtualpapers.xml`; `DYMO.Printing.Windows` `Xtl300Printer`]: it asks for a
+custom page as wide as the whole tape (so lines are the tape width, limited to
+the 256-dot head), draws a picture as tall as the tape's printable width, and
+shifts the picture so that its centre is N/2 dots from the top of the line,
+where N is a per-tape constant.
+
+| Tape | Line, dots (bytes) | Picture height | N | Picture occupies line pixels |
+| --- | --- | --- | --- | --- |
+| 6 mm | 71 (9) | 56 | 68 | 9..64 |
+| 9 mm | 104 (13) | 91 | 94 | 12..102 |
+| 12 mm | 142 (18) | 99 | 134 | 26..124 |
+| 19 mm | 224 (28) | 182 | 220 | 23..204 |
+| 24 mm | 256 (32) | 241 | 256 | 8..248 |
+| 6 mm heat shrink | 71 (9) | 45 | 68 | 15..59 |
+| 12 mm heat shrink | 142 (18) | 99 | 134 | 26..124 |
+| 24 mm heat shrink | 256 (32) | 241 | 256 | 8..248 |
+
+The last column is our arithmetic [inferred], counting pixel 0 as bit 7 of
+the first byte. The XTL 500 uses slightly different N (68, 98, 138, 220, 276,
+and 477 and 631 for its 41 and 54 mm tapes) and a 672-dot head.
+
+DYMO ID's page for continuous tape has a 6.0 mm leader and a 1.55 mm trailer
+(13.0 mm leader for heat-shrink tube). Those match the `01 03` value of 600
+and the `01 04` value of 152, so `01 04` is probably the trailing margin
+[inferred].
 
 ---
 
@@ -343,6 +424,8 @@ In rough order of how much rests on each:
 4. XTL: that anything prints at all; then orientation, and where a line
    narrower than the tape lands.
 5. Status replies: what the bytes are with and without a cassette.
+6. XTL: that the cartridge query returns the part number printed on the
+   cartridge.
 
 ## Sources
 
@@ -352,7 +435,7 @@ hashes): DYMO ID 1.6.180, containing `Drivers/Rhino/` (`Rhino.inf`,
 equivalents), `Drivers/XTL/` (`DYMO_XTL.inf`, `xtl300.gpd`, `xtl300.dll`,
 `xtl300_mon.dll`, and the 500 equivalents), and the application libraries
 `RhinoComLibrary.dll`, `XTLCommunicationLibrary.dll`, `DYMO.Rhino.Services.dll`,
-`DYMO.Rhino.Common.dll`, `DYMO.DLS.Runtime.dll`.
+`DYMO.Rhino.Common.dll`, `DYMO.DLS.Runtime.dll`, `DYMO.Printing.Windows.dll`.
 
 Public work on the original Rhino 6000, tested on hardware by its authors:
 
