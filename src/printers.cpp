@@ -70,8 +70,8 @@ static Bytes rhino_job(const Image& dots, const Tape& tape, bool cuts) {
 	job.insert(job.end(), {ESC, 'D', 0});
 	job.insert(job.end(), leader - head_to_cutter, SYN);
 
-	// The label is centred on the printable band, its top at the band's first
-	// position. See PROTOCOL.md on orientation. An odd spare position goes
+	// The label is centred on the printable band, its top towards the band's
+	// first position. See PROTOCOL.md on orientation. An odd spare position goes
 	// above the label, as it does on an XTL.
 	const int top = tape.first + (tape.count - dots.height + 1) / 2;
 	for(int x = 0; x < dots.width; x++) {
@@ -99,13 +99,13 @@ static vector<Bytes> xtl_job(const Image& dots, const Tape& tape) {
 		0x01, 0x1e,                     // start of job
 		0x01, 0x08, 1, 0, 0, 0,         // job number
 		0x01, 0x03, 0x58, 0x02, 0, 0,   // feed 6.00 mm before printing
-		0x01, 0x04, 0x98, 0, 0, 0,
+		0x01, 0x04, 0x98, 0, 0, 0,      // 1.52 mm of something: DYMO always sends this
 		0x01, 0x0c, tape.bytes, 0,      // bytes in a full line
 		0x01, 0x0b, 0,                  // line data starts at the first byte
 	};
 
-	// The label is centred on the printable band, its bottom at the band's
-	// first position: the other way up from a Rhino.
+	// The label is centred on the printable band, its bottom towards the
+	// band's first position: the other way up from a Rhino.
 	const int bottom = tape.first + (tape.count - dots.height) / 2;
 	for(int x = 0; x < dots.width; x++) {
 		Bytes line(tape.bytes, 0);

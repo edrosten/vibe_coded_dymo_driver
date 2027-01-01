@@ -17,8 +17,7 @@ using Bytes = std::vector<unsigned char>;
 //
 // dots: the label as read. Its left edge is printed first and its height
 //       runs across the tape, where it is centred on the printable part.
-// model: rhino6000, rhino6000plus or xtl300.
-// tape: width in mm, 6 9 12 19 or 24; or 6hs, heat-shrink tube on an XTL.
+// model, tape: names from the tables in printers.cpp.
 //
 // Throws if the model or tape is unknown or the label is too high for the
 // tape.

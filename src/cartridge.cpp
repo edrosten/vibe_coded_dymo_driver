@@ -2,8 +2,11 @@
 
 #include "file.hpp"
 
+#include <cctype>
 #include <chrono>
+#include <filesystem>
 #include <format>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -12,7 +15,11 @@ using namespace std;
 // See docs/PROTOCOL.md, "Which cartridge is loaded". NOT YET TRIED ON A
 // PRINTER.
 int xtl_cartridge(const string& device) {
+	// Only ever write to a device: a picture named here by mistake would
+	// lose its first bytes to the request.
 	const File printer(device);
+	if(!filesystem::is_character_file(device))
+		throw runtime_error(format("{} is not a device", device));
 
 	// A request frame holding the command 01 47.
 	const vector<unsigned char> request = {0xc3, 0, 0, 0, 9, 0x60, 0x10, 0x01, 0x47};
@@ -20,7 +27,8 @@ int xtl_cartridge(const string& device) {
 
 	// The reply is a frame too: a 7-byte header, which holds the length of
 	// the whole frame as 32 bits, high byte first.
-	const auto deadline = chrono::steady_clock::now() + chrono::seconds(2);
+	// DYMO ID waits three seconds for it.
+	const auto deadline = chrono::steady_clock::now() + chrono::seconds(3);
 	const vector<unsigned char> header = read_by(printer.descriptor, 7, deadline);
 	if(header.empty())
 		throw runtime_error(format("no answer from {}", device));
@@ -29,18 +37,20 @@ int xtl_cartridge(const string& device) {
 	size_t length = 0;
 	for(const int i : {1, 2, 3, 4})
 		length = length << 8 | header[i];
+	if(length < 7)
+		throw runtime_error(format("{} answered, but not as an XTL does", device));
 
 	// Then one byte, the command again, and a copy of the cartridge's chip.
-	// Bytes 1 to 7 of the chip are the part number, as digits.
-	const vector<unsigned char> answer = read_by(printer.descriptor, length < 7 ? 0 : length - 7, deadline);
-	if(answer.size() < 10 || answer[1] != 0x47)
+	const vector<unsigned char> answer = read_by(printer.descriptor, length - 7, deadline);
+	if(answer.size() < 2 + 8 || answer[1] != 0x47)
 		throw runtime_error("the printer cannot read a cartridge: is one loaded?");
 
+	// Bytes 1 to 7 of the chip are the part number, as digits.
 	int part = 0;
-	for(int i = 3; i < 10; i++) {
-		if(answer[i] < '0' || answer[i] > '9')
+	for(const unsigned char digit : span(answer).subspan(2 + 1, 7)) {
+		if(!isdigit(digit))
 			throw runtime_error("the cartridge has no part number");
-		part = part * 10 + (answer[i] - '0');
+		part = part * 10 + (digit - '0');
 	}
 	return part;
 }

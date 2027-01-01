@@ -9,5 +9,6 @@ dymoprint: $(OBJECTS)
 # The compiler writes each object's header dependencies beside it (-MMD).
 -include $(OBJECTS:.o=.d)
 
+.PHONY: clean
 clean:
 	rm -f dymoprint $(OBJECTS) $(OBJECTS:.o=.d)

@@ -43,7 +43,7 @@ another machine with no other context.
 | Driver binaries located | Yes, inside DYMO ID 1.6.180 (see "Where the protocol lives") |
 | Driver binaries decompiled | Yes (Ghidra for the native DLLs, ILSpy for the .NET libraries), into `third_party/decomp/` (gitignored). Recipe below |
 | Wire protocol | **Written up in `docs/PROTOCOL.md`** (2027-01-01), both families, each fact checked by a second reader. Not hardware-confirmed. Older note: Rhino 6000 family also known from public prior art. XTL: nothing public; DYMO's XTL plug-in uses `01 <opcode> ...` commands, not ESC sequences |
-| Driver code | `src/`, about 450 lines of C++23: PGM in, print job on standard output, plus reading back which cartridge an XTL holds. Rhino 6000, 6000+ and XTL 300 only. Cut down twice on 2027-01-01 from a much larger first version (tag `before-simplify`) |
+| Driver code | `src/`, about 500 lines of C++23: PGM in, print job on standard output, plus reading back which cartridge an XTL holds. Rhino 6000, 6000+ and XTL 300 only. Cut down twice on 2027-01-01 from a much larger first version (tag `before-simplify`) |
 | Tested on hardware | No. The printer has never been attached to the dev machine |
 
 ## Candidate printers
@@ -356,6 +356,8 @@ What the code does, and does not:
 - Tape bands (`Tape::first`, `count`) are what DYMO ID effectively does;
   derivation in PROTOCOL.md. They are the least certain numbers in the
   project.
+- `-c` gives the printer three seconds to answer (DYMO ID's own wait) and
+  refuses a path that is not a device.
 - No tests. The second cut-down was checked against the first with the old
   decoder, and again after the value-style rewrite: about 270 cases (3 models,
   every tape, 20 pictures each, less those too high for the tape) decode to

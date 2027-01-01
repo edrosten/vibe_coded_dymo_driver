@@ -8,6 +8,8 @@
 #include <cxxopts.hpp>
 
 #include <iostream>
+#include <stdexcept>
+#include <string>
 
 #include <unistd.h>
 

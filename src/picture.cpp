@@ -2,21 +2,21 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <format>
 #include <fstream>
 #include <iterator>
 #include <limits>
 #include <stdexcept>
-#include <utility>
 
 using namespace std;
 
 static int pgm_number(istream& in) {
 	while(in >> ws && in.peek() == '#')
 		in.ignore(numeric_limits<streamsize>::max(), '\n');
-	int n = -1;
-	in >> n;
+	int n = 0;
+	in >> n;   // the caller finds out from `in` if this failed
 	return n;
 }
 
@@ -25,13 +25,13 @@ Image read_pgm(const string& path) {
 	string magic;
 	in >> magic;
 	const int width = pgm_number(in), height = pgm_number(in), maxval = pgm_number(in);
-	in.get();   // one character of white space ends the header
-	if(!in || magic != "P5" || width < 1 || height < 1 || maxval != 255)
+	const int end = in.get();   // one character of white space ends the header
+	if(!in || !isspace(end) || magic != "P5" || width < 1 || height < 1 || maxval != 255)
 		throw runtime_error(format("cannot read {} as a raw 8-bit PGM file", path));
 
 	// The pixels are the rest of the file, row by row.
 	const string pixels = string(istreambuf_iterator<char>(in), {});
-	if(cmp_less(pixels.size() / width, height))
+	if(ssize(pixels) / width < height)
 		throw runtime_error(format("{} is cut short", path));
 
 	Image grey(width, height);
