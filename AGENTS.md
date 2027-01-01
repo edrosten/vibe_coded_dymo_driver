@@ -43,7 +43,7 @@ another machine with no other context.
 | Driver binaries located | Yes, inside DYMO ID 1.6.180 (see "Where the protocol lives") |
 | Driver binaries decompiled | Yes (Ghidra for the native DLLs, ILSpy for the .NET libraries), into `third_party/decomp/` (gitignored). Recipe below |
 | Wire protocol | **Written up in `docs/PROTOCOL.md`** (2027-01-01), both families, each fact checked by a second reader. Not hardware-confirmed. Older note: Rhino 6000 family also known from public prior art. XTL: nothing public; DYMO's XTL plug-in uses `01 <opcode> ...` commands, not ESC sequences |
-| Driver code | `src/`, about 450 lines of C++23: PGM in, bytes to `/dev/usb/lpN` out. Rhino 6000, 6000+ and XTL 300 only. Cut down on 2027-01-01 from a much larger first version (tag `before-simplify`) |
+| Driver code | `src/`, about 560 lines of C++23: PGM in, bytes to `/dev/usb/lpN` out. Rhino 6000, 6000+ and XTL 300 only. Cut down on 2027-01-01 from a much larger first version (tag `before-simplify`) |
 | Tested on hardware | No. The printer has never been attached to the dev machine |
 
 ## Candidate printers
