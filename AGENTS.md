@@ -242,6 +242,7 @@ printer does not sense the width itself.
 | File | What it is |
 | --- | --- |
 | `docs/PROTOCOL.md` | the wire protocols, each fact tagged with its source |
+| `docs/analysis/` | the detailed reports behind it, one per DYMO binary, with function addresses. Update these, not a fresh decompile, when a fact needs rechecking |
 | `docs/TESTING.md` | what the owner should try on the real printer, in order |
 | `docs/IPP.md` | building, installing and using the IPP printer application |
 | `src/picture.hpp` | grey to dots (reference driver's gamma + JJN diffusion), rotation, PNM |
@@ -289,7 +290,8 @@ Design decisions worth knowing:
 
 - `third_party/` is gitignored. DYMO installers and everything unpacked from them
   go there. **Never commit DYMO's binaries or decompiled code.** Document the
-  protocol in our own words instead.
+  protocol in our own words instead. The analysis reports in `docs/analysis/`
+  are our own words and are committed (owner's decision, 2027-01-01).
 - Download DYMO software only from DYMO's own hosts (e.g. `download.dymo.com`).
 - Never run the downloaded binaries. Treat them as untrusted data: unpack each
   into its own directory, and run any Python that reads them with `-I`.
