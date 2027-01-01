@@ -43,7 +43,7 @@ another machine with no other context.
 | Driver binaries located | Yes, inside DYMO ID 1.6.180 (see "Where the protocol lives") |
 | Driver binaries decompiled | Yes (Ghidra for the native DLLs, ILSpy for the .NET libraries), into `third_party/decomp/` (gitignored). Recipe below |
 | Wire protocol | **Written up in `docs/PROTOCOL.md`** (2027-01-01), both families, each fact checked by a second reader. Not hardware-confirmed. Older note: Rhino 6000 family also known from public prior art. XTL: nothing public; DYMO's XTL plug-in uses `01 <opcode> ...` commands, not ESC sequences |
-| Driver code | `src/`, about 560 lines of C++23: PGM in, bytes to `/dev/usb/lpN` out. Rhino 6000, 6000+ and XTL 300 only. Cut down on 2027-01-01 from a much larger first version (tag `before-simplify`) |
+| Driver code | `src/`, about 270 lines of C++23: PGM in, print job on standard output. Rhino 6000, 6000+ and XTL 300 only. Cut down twice on 2027-01-01 from a much larger first version (tag `before-simplify`) |
 | Tested on hardware | No. The printer has never been attached to the dev machine |
 
 ## Candidate printers
@@ -255,50 +255,68 @@ printer does not sense the width itself.
 
 - 2027-01-01: Owner asked for aggressive simplification. Everything but
   one small command-line tool removed; see "Code map".
+- 2027-01-01: Owner asked for a review of why it was still overcomplicated.
+  Halved again: job to standard output, no device code, no status, no test
+  pattern, cxxopts for options.
 
 ## Code map
 
 | File | What it is |
 | --- | --- |
-| `src/dymoprint.cpp` | `main`: options, then picture to lines to device. `-s` status, `-p` test pattern |
+| `src/dymoprint.cpp` | `main`: options (cxxopts), then picture to job on standard output |
 | `src/picture.{hpp,cpp}` | `Image`, reading a PGM, grey to dots (gamma + JJN diffusion) |
-| `src/printers.{hpp,cpp}` | models and tape tables, laying a label on the tape, the test pattern, Rhino and XTL job encoding |
-| `src/device.{hpp,cpp}` | `/dev/usb/lpN`: write, read with a timeout, XTL framing, status queries |
-| `Makefile` | `make`. Needs g++ 13 or newer for C++23 (`make CXX=g++-13` on the first dev machine) |
+| `src/printers.{hpp,cpp}` | one function, `print_label`: tape tables, laying the label on the tape, Rhino and XTL job encoding |
+| `Makefile` | `make`. Needs g++ 13 or newer for C++23, and cxxopts (`libcxxopts-dev`). On the first dev machine: `make CXX=g++-13 CPPFLAGS=-I<dir holding cxxopts.hpp>` |
 | `docs/PROTOCOL.md` | the wire protocols, each fact tagged with its source |
 | `docs/analysis/` | the detailed reports behind it, one per DYMO binary, with function addresses. Update these, not a fresh decompile, when a fact needs rechecking |
 | `docs/TESTING.md` | what the owner should try on the real printer, in order |
 | `tools/` | `redo_analysis.sh` and its helpers: recreate the decompiled DYMO code |
 
+Use it as `./dymoprint -t 12 label.pgm > /dev/usb/lp0`.
+
 **Keep it this small until it has printed on real hardware.** The owner's
-instruction (2027-01-01): simplify, apply YAGNI aggressively, nothing gets
-built on top of an unverified protocol. The first version had an IPP printer
-application on PAPPL, a stream decoder, unit tests, printer discovery, status
-interpretation, multi-label jobs, Rhino 6500 and XTL 500 support and a
-hand-written argument parser. All of it was removed. It is at git tag
-`before-simplify` if a piece is wanted back once the protocol is confirmed.
+instruction (2027-01-01, three times): simplify, apply YAGNI aggressively,
+nothing gets built on top of an unverified protocol. Two things the owner
+said about taste, so they are not repeated: use ordinary libraries (cxxopts
+for options) and do not hand-roll what one does; a Makefile is a simple
+thing, and linking a library is not "complexity".
+
+What was removed, and where to find it:
+
+- Tag `before-simplify`: IPP printer application on PAPPL, stream decoder,
+  unit tests, printer discovery, status interpretation, multi-label jobs,
+  Rhino 6500 and XTL 500, a hand-written argument parser.
+- Commit `6288e6b` (the first cut-down): a `Device` class that opened
+  `/dev/usb/lpN` itself, `-s` (status requests, raw reply bytes), `-p` (a
+  numbered ruler across the print head, for checking tape bands), separate
+  `Printer` and `Tape` tables with a lookup template. Removed in the second
+  review because none of it is "pixels in, bytes out": the shell can open
+  the device, and the ruler and status are only wanted if the first print
+  shows a problem.
 
 What the code does, and does not:
 
 - One picture per run, one label. No chain marks, no multi-label jobs.
-- Lines are always sent full width. DYMO's driver trims blank bytes off each
-  end of a line (`1B 42 n` on a Rhino, `01 0B n` on an XTL); this sends tab 0.
-- Nothing is read from the printer before printing. DYMO's driver checks
-  status first; public projects print on a Rhino 6000 with a plain write.
-  `-s` asks for status separately and prints the raw bytes.
+- The job goes to standard output. Nothing is read from the printer. DYMO's
+  driver checks status first; public projects print on a Rhino 6000 with a
+  plain write.
+- Every line is sent full width, blank ones included. DYMO's driver trims
+  blank bytes off each end of a line (`1B 42 n` on a Rhino, `01 0B n` on an
+  XTL) and sends blank lines as feeds.
 - A Rhino 6000+ job starts with `1B 70 30` (cut when the job ends), after
   the 16 zero bytes. That is the only difference from the 6000.
+- XTL frames: header and contents are flushed separately, because DYMO's
+  driver writes them separately. Whether that matters is unknown.
 - Tape bands (`Tape::first`, `count`) are what DYMO ID effectively does;
   derivation in PROTOCOL.md. They are the least certain numbers in the
-  project. `-p` exists to check them.
-- No tests. The old version's decoder was used once to confirm that this
-  one puts the same dots in the same places as the old one did (identical
-  for every Rhino case; XTL differs only in sending leading blank lines as
-  lines, not as extra feed).
+  project.
+- No tests. The second cut-down was checked against the first with the old
+  decoder: 192 cases (3 models, every tape, 12 pictures each) decode to the
+  same image, leader, trailer and cutter mode.
 
 ## Next steps (as of 2027-01-01)
 
-1. On the machine with the printer: clone, `make` (g++ 13 or newer).
+1. On the machine with the printer: clone, install `libcxxopts-dev`, `make` (g++ 13 or newer).
 2. Owner works through `docs/TESTING.md` and reports what each step did.
 3. Fix whatever that shows. Most likely to be wrong, in order: tape bands
    and which way up the picture is; whether a 6000+ cuts by itself; XTL

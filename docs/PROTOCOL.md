@@ -329,7 +329,7 @@ digits, for example `1868810` [code: `0x180011fb0`]. The other 121 bytes are
 [unknown]. DYMO ID looks the part number up in a table of its own to get the
 width and the kind of material (tape, heat-shrink tube, pre-sized labels); the
 printer does not report a width as such. The driver does not
-carry that table: `dymoprint -s` prints the part number and no more.
+carry that table, and does not ask the printer anything.
 
 ### Other commands on the same pipe
 
@@ -455,7 +455,7 @@ In rough order of how much rests on each:
 1. Which model it is: `lsusb -d 0922:` and
    `cat /sys/class/usbmisc/lp*/device/ieee1284_id`.
 2. Rhino: that a picture comes out the right way up and not mirrored, and
-   which head dots fall on the tape (the driver has a test pattern for this).
+   which head dots fall on the tape.
 3. Rhino 6000+: that `1B 58` is answered, and that the printer cuts after a
    job once `1B 70 30` has been sent.
 4. XTL: that anything prints at all; then orientation, and where a line

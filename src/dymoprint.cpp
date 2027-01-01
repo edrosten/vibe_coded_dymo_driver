@@ -1,87 +1,40 @@
-// dymoprint: print one picture on a DYMO Rhino 6000, Rhino 6000+ or XTL 300
-// label printer.
-#include "device.hpp"
+// dymoprint: turn a picture into a print job for a DYMO Rhino 6000,
+// Rhino 6000+ or XTL 300 label printer. The job goes to standard output.
 #include "picture.hpp"
 #include "printers.hpp"
 
-#include <iostream>
-#include <string>
+#include <cxxopts.hpp>
 
-#include <unistd.h>
+#include <iostream>
 
 using namespace std;
 
-static const char* usage = R"(usage: dymoprint [options] picture.pgm
-       dymoprint [options] -p
-       dymoprint [options] -s
+int main(int argc, char** argv) try {
+	cxxopts::Options options("dymoprint",
+		"Print a picture on a DYMO label printer.\n\n"
+		"The picture is a raw 8-bit PGM drawn the way the label is read: its left\n"
+		"edge comes out of the printer first and its height runs across the tape.\n");
+	options.add_options()
+		("m,model", "rhino6000plus, rhino6000 or xtl300", cxxopts::value<string>()->default_value("rhino6000plus"))
+		("t,tape", "width in mm: 6 9 12 19 24, or 6hs on an XTL", cxxopts::value<string>()->default_value("12"))
+		("h,help", "show this")
+		("picture", "", cxxopts::value<string>());
+	options.parse_positional({"picture"});
+	options.positional_help("picture.pgm > /dev/usb/lp0");
 
-  -m MODEL   rhino6000plus (default), rhino6000 or xtl300
-  -t TAPE    width in mm: 6 9 12 19 24, or 6hs on an XTL (default 12)
-  -d PATH    printer device (default /dev/usb/lp0). A plain file works too,
-             to see the bytes without a printer
-  -p         print a ruler across the whole print head
-  -s         ask the printer for its status, and stop
-
-The picture is a raw 8-bit PGM drawn the way the label is read: its left edge
-comes out of the printer first and its height runs across the tape.
-)";
-
-static int run(int argc, char** argv) {
-	string model = "rhino6000plus", width = "12", path = "/dev/usb/lp0";
-	bool pattern = false, status = false;
-
-	for(int c; (c = getopt(argc, argv, "m:t:d:ps")) != -1;) {
-		if(c == 'm')
-			model = optarg;
-		else if(c == 't')
-			width = optarg;
-		else if(c == 'd')
-			path = optarg;
-		else if(c == 'p')
-			pattern = true;
-		else if(c == 's')
-			status = true;
-		else
-			return cerr << usage, 2;
-	}
-	if(argc - optind != (pattern || status ? 0 : 1))
-		return cerr << usage, 2;
-
-	const Printer& printer = find_printer(model);
-	if(status) {
-		Device device(path, true);
-		show_status(device, printer);
-		return 0;
+	const auto args = options.parse(argc, argv);
+	if(args.count("help") || !args.count("picture")) {
+		cerr << options.help({""});
+		return 2;
 	}
 
-	// Anything wrong with the picture shows before the printer is touched.
-	Tape tape = find_tape(printer, width);
-	Image label(0, 0);
-	if(pattern) {
-		tape = {"", tape.line, 0, tape.line};
-		label = test_pattern(printer, tape.line);
-	}
-	else {
-		label = diffuse(read_pgm(argv[optind]));
-		if(label.height > tape.count)
-			cerr << "The picture is " << label.height << " dots high and the tape takes " << tape.count << ": the edges will be lost." << endl;
-	}
-	const Image lines = lay_on_tape(label, printer, tape);
-
-	Device device(path, false);
-	if(printer.xtl)
-		send_xtl(device, xtl_job(lines));
-	else
-		device.write(rhino_job(lines, printer));
+	print_label(cout, diffuse(read_pgm(args["picture"].as<string>())), args["model"].as<string>(), args["tape"].as<string>());
+	cout.flush();
+	if(!cout)
+		throw runtime_error("could not write the print job");
 	return 0;
 }
-
-int main(int argc, char** argv) {
-	try {
-		return run(argc, argv);
-	}
-	catch(const exception& e) {
-		cerr << "dymoprint: " << e.what() << endl;
-		return 1;
-	}
+catch(const exception& e) {
+	cerr << "dymoprint: " << e.what() << endl;
+	return 1;
 }
