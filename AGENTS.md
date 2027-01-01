@@ -41,7 +41,8 @@ another machine with no other context.
 | Printer model | Not pinned down. All candidates are covered by one DYMO package (see below) |
 | DYMO software downloaded | Yes: DYMO ID 1.6.180, DYMO ID 1.5.1, Rhino Connect 1.4.0.412 |
 | Driver binaries located | Yes, inside DYMO ID 1.6.180 (see "Where the protocol lives") |
-| Wire protocol | Rhino 6000 family: known from public prior art, not yet checked against DYMO's binaries. XTL: unknown, nothing public |
+| Driver binaries decompiled | Yes (Ghidra for the native DLLs, ILSpy for the .NET libraries), into `third_party/decomp/` (gitignored). Recipe below |
+| Wire protocol | Being worked out from the decompiled code (2027-01-01). Rhino 6000 family also known from public prior art. XTL: nothing public; DYMO's XTL plug-in uses `01 <opcode> ...` commands, not ESC sequences |
 | Driver code | None yet |
 | Tested on hardware | No. The printer has never been attached to the dev machine |
 
@@ -56,8 +57,35 @@ ids), so on Linux the `usblp` module should bind them and create
 | Rhino 6000 (legacy) | IND, 6-24 mm | `USBPRINT\DYMORhino_600040BE` | Rhino Connect, DYMO ID | USB `0922:0016` per two independent public projects |
 | Rhino 6500 | IND | `USBPRINT\DYMORhino_650041AE` | Rhino Connect | has auto-cutter |
 | Rhino 6000+ | IND, 6-24 mm, heat shrink | not in any INF found yet | DYMO ID 1.5+ | one unmerged community patch says it is also `0922:0016`; unconfirmed |
-| XTL 300 | XTL, 6-24 mm, heat shrink | `USBPRINT\DYMOXTL_3005A95` | DYMO ID | 300 dpi, 256-dot max printable width (GPD) |
-| XTL 500 | XTL, up to 54 mm | `USBPRINT\DYMOXTL_5005B75` | DYMO ID | |
+| XTL 300 | XTL, 6-24 mm, heat shrink | `USBPRINT\DYMOXTL_3005A95` | DYMO ID | 300 dpi, 256-dot max printable width (GPD). USB `0922:0024` "DYMO XTL" per one public `lsusb -v` dump (not known whether that unit was a 300 or a 500) |
+| XTL 500 | XTL, up to 54 mm | `USBPRINT\DYMOXTL_5005B75` | DYMO ID | probably also `0922:0024`; unconfirmed |
+
+### Telling the models apart
+
+With the printer plugged in and switched on:
+
+```bash
+lsusb -d 0922:
+```
+
+| Output | Meaning |
+| --- | --- |
+| `0922:0016` | Rhino 6000 or 6000+. One USB printer-class interface (bulk OUT `0x02`, bulk IN `0x82`), so only `/dev/usb/lpN` appears |
+| `0922:0024`, "DYMO XTL" | XTL 300 or 500. Composite: interface 0 is printer class (bulk OUT `0x01`, bulk IN `0x81`), interface 1 is HID (interrupt IN `0x82`, 8-byte packets). `/dev/usb/lpN` and a `/dev/hidrawN` appear |
+| `0922:1001`, `1003`, `1005`, `1007`, `100f` and a disk appears | a LabelManager in mass-storage mode; not one of ours |
+
+Then `cat /sys/class/usbmisc/lp*/device/ieee1284_id` gives the model string
+(the original Rhino 6000 reports `MFG:DYMO;CMD: ;MDL:Rhino 6000;...`).
+
+Without a computer: the Rhino 6000+ asks for the label width on its keypad each
+time a cartridge goes in; XTL cartridges have a chip and are recognised
+automatically. Sources for all of this: the public projects named under prior
+art below, plus the hardware probe at
+https://linux-hardware.org/?probe=304abac74b&log=lsusb for the XTL.
+
+Best guess before seeing the hardware: Rhino 6000+ (the only Rhino with a PC
+connection, and still on sale). The XTL 300 fits the description equally well
+if it was bought a while ago. The driver will cover both families.
 
 dymo.com's download page (read 2027-01-01) lists DYMO ID v1.6 as the software
 for "all XTL machines" and, separately, for "Rhino 6000+ machines", and sends
@@ -91,6 +119,27 @@ python3 -I tools/extract_dotnet_bundle.py "msi/PFiles64/DYMO/DYMO ID/DYMOID.exe"
 
 `DYMOID.exe` is a .NET 10 single-file bundle (618 files);
 `tools/extract_dotnet_bundle.py` unpacks it.
+
+### Decompiling
+
+Output goes to `third_party/decomp/` (gitignored; never commit it).
+
+```bash
+# native driver DLLs -> decompiled C and a listing, one pair of files per DLL
+D="third_party/dymo_id_1.6.180/x/attached/msi/PFiles64/DYMO/DYMO ID/Drivers"
+<ghidra>/support/analyzeHeadless /tmp/ghidra_proj drv_amd64 \
+  -import "$D/Rhino/amd64/rhino6000.dll" "$D/Rhino/amd64/rhino6000mon.dll" \
+          "$D/XTL/amd64/xtl300.dll" "$D/XTL/amd64/xtl300_mon.dll" \
+  -scriptPath "$PWD/tools/ghidra" -postScript ExportDecomp.java "$PWD/third_party/decomp/ghidra/amd64" \
+  -deleteProject
+# .NET and C++/CLI libraries -> one C# file per type
+ilspycmd -p -o third_party/decomp/ilspy/RhinoComLibrary -r <bundle dir> <bundle dir>/RhinoComLibrary.dll
+```
+
+The i386 and amd64 builds of each DLL are the same source; reading both is a
+good cross-check when the decompiler output is unclear. `rhino6500.dll` and
+`xtl500.dll` decompile to the same code as their siblings and differ only in
+data tables.
 
 DYMO ID 1.5.1 is an InstallShield "ISSetupStream" installer (not unpacked yet;
 the format is the one handled by the open-source ISx tool). Rhino Connect
@@ -172,6 +221,14 @@ printer does not sense the width itself.
   DYMO ID 1.6.180 down to the driver DLLs and the .NET bundle. Added
   `tools/extract_dotnet_bundle.py`. Next: decompile the driver DLLs (Ghidra)
   and the .NET libraries (ILSpy) and write the protocol up in `docs/`.
+- 2027-01-01: Decompiled all eight driver DLLs (both architectures) and twelve
+  .NET libraries. Added `tools/ghidra/ExportDecomp.java`. First look:
+  `rhino6000.dll` builds `1B 42 00 1B 44 n 16 ...` in one buffer (dot tab, bytes
+  per line, then a raster line) and sends `1B 45` on the cut path, which agrees
+  with the public prior art; its data table holds 75, 55, 125, 180 and 128
+  (lead-in lines, trailer lines, an offset, dpi, head dots). `xtl300.dll` has no
+  `1B` bytes at all and builds short commands starting `01`. Full analysis of
+  each DLL, with an independent check of every claim, is in progress.
 
 ## Rules for this repo
 
@@ -199,11 +256,17 @@ These are outside the repo and have to be recreated elsewhere.
   3.13) with `capstone pefile dnfile pyusb olefile` for disassembly and PE/.NET
   parsing.
 - Already present: `7z`, `cabextract`, `unshield`, `objdump`, `gdb`.
-- Ghidra 12.2 (official NSA GitHub release zip, needs the JDK 21 already here)
-  for the native driver DLLs.
+- Ghidra 12.2 (official NSA GitHub release zip) for the native driver DLLs. It
+  needs **JDK 25**; the system has 21, so a Temurin 25 tarball from
+  `api.adoptium.net` was unpacked to scratch and named in
+  `<ghidra>/support/launch.properties` as `JAVA_HOME_OVERRIDE=<jdk dir>`
+  (without it, headless mode dies with "Unable to prompt user for JDK path").
 - .NET SDK 8.0.428 tarball from `builds.dotnet.microsoft.com` unpacked to a
-  scratch directory, then `dotnet tool install ilspycmd --tool-path <dir>` for
-  the .NET libraries.
+  scratch directory, then
+  `dotnet tool install ilspycmd --version 9.1.0.7988 --tool-path <dir>`.
+  The newest ilspycmd refuses to install on SDK 8 ("Format version is higher
+  than supported"), hence the pinned version. Run with `DOTNET_ROOT=<sdk dir>`
+  and `DOTNET_CLI_TELEMETRY_OPTOUT=1`.
 
 ## Next steps
 
