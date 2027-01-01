@@ -57,7 +57,8 @@ static Dots four_lines(int width) {
 }
 
 static void rhino_worked_example() {
-	// The Windows driver's 12 mm page: 68 dots on head dots 32 to 99.
+	// The Windows driver's 12 mm page before DYMO ID's corrections: 68 dots
+	// on head dots 32 to 99. (The tape table this driver uses has 27 to 94.)
 	const Model& model = *find_model("rhino6000");
 	const Tape tape = {"t", 12, false, 86, 32, 68, 32, 93};
 	const Dots lines = lay_on_tape(four_lines(68), model, tape, Options{});
@@ -228,6 +229,8 @@ static void statuses() {
 	const Status open = xtl_status({0x14, 0x00, 0x08, 0x01, 0, 0, 0, 0});
 	CHECK(open.problems == (door_open | no_cassette));
 	CHECK(!open.busy);
+	CHECK(xtl_status({0x03, 0, 0, 0, 0, 0, 0, 0}).problems == something_odd);
+	CHECK(!(something_odd & stoppers) && !(out_of_tape & stoppers) && (no_cassette & stoppers));
 	const Status jam = xtl_status({0x00, 0x30, 0x07, 0x00, 0, 0, 3, 0});
 	CHECK(jam.problems == (tape_jam | printer_error));
 	// What the Windows language monitor tests for.
@@ -344,89 +347,178 @@ static void pattern() {
 	}
 }
 
-// A pretend printer: records what is written, answers from a script.
+// A pretend printer: records what is written. Each write releases the next
+// reply in its script, as a real printer only answers when asked.
 struct Pretend {
 	vector<Bytes> written;
-	Bytes replies;
+	vector<Bytes> script;
+	Bytes waiting;
 
 	Port port() {
 		Port p;
-		p.write = [this](const Bytes& b) { written.push_back(b); };
+		p.write = [this](const Bytes& b) {
+			if(written.size() < script.size())
+				append(waiting, script[written.size()]);
+			written.push_back(b);
+		};
 		p.read = [this](size_t want, int) {
-			const size_t n = std::min(want, replies.size());
-			Bytes out(replies.begin(), replies.begin() + n);
-			replies.erase(replies.begin(), replies.begin() + n);
+			const size_t n = std::min(want, waiting.size());
+			Bytes out(waiting.begin(), waiting.begin() + n);
+			waiting.erase(waiting.begin(), waiting.begin() + n);
 			return out;
 		};
 		return p;
 	}
 };
 
+static Bytes join(const vector<Bytes>& pieces, size_t from) {
+	Bytes all;
+	for(size_t i = from; i < pieces.size(); i++)
+		append(all, pieces[i]);
+	return all;
+}
+
 static void conversations() {
 	const auto quiet = [](const string&) {};
 	Dots page(40, 10);
 	page.at(5, 5) = 1;
+	const Bytes xtl_ready = {0xc3, 0, 0, 0, 0x11, 0x60, 0x10, 0x01, 0x80, 0, 0, 0, 0, 0, 0, 0, 0};
+	const Bytes rhino_idle = {0, 0, 0, 0, 0, 0x11, 0x11, 0};
+	Options options;
+	options.job_gap_ms = 0;
 
 	{
 		// XTL: status, then header and data written separately.
 		Pretend printer;
-		printer.replies = {0xc3, 0, 0, 0, 0x11, 0x60, 0x10, 0x01, 0x80, 0, 0, 0, 0, 0, 0, 0, 0};
+		printer.script = {xtl_ready};
 		const Model& model = *find_model("xtl300");
-		print(printer.port(), model, *find_tape(model, "12"), {page}, Options{}, quiet);
+		const Tape& tape = *find_tape(model, "12");
+		print(printer.port(), model, tape, {page}, options, quiet);
 		CHECK(printer.written.size() == 3);
 		same(printer.written[0], {0xc3, 0, 0, 0, 0x09, 0x60, 0x10, 0x01, 0x80}, __LINE__);
-		CHECK(printer.written[1].size() == 7 && printer.written[1][6] == 0x11);
-		CHECK(printer.written[1][4] == printer.written[2].size() + 7);
-		CHECK(printer.written[2][1] == 0x1e && printer.written[2].back() == 0x1f);
+		same(printer.written[1], xtl_frame_header(xtl_print_data, printer.written[2].size()), __LINE__);
+		same(printer.written[2], xtl_stream({lay_on_tape(page, model, tape, options)}, model, options), __LINE__);
 	}
 	{
-		// XTL cartridge number.
+		// A long XTL job goes in frames of 4096, which join back up.
 		Pretend printer;
-		printer.replies = {0xc3, 0, 0, 0, 0x89, 0x60, 0x10, 0x01, 0x47, 0x00, '1', '8', '6', '8', '8', '1', '0'};
-		printer.replies.resize(7 + 130, 0);
+		printer.script = {xtl_ready};
+		const Model& model = *find_model("xtl300");
+		const Tape& tape = *find_tape(model, "24");
+		Dots big(241, 400);
+		std::fill(big.dots.begin(), big.dots.end(), 1);
+		print(printer.port(), model, tape, {big}, options, quiet);
+		const Bytes stream = xtl_stream({lay_on_tape(big, model, tape, options)}, model, options);
+		CHECK(stream.size() > 8192 && printer.written.size() == 1 + 2 * ((stream.size() + 4095) / 4096));
+		Bytes joined;
+		for(size_t i = 1; i + 1 < printer.written.size(); i += 2) {
+			same(printer.written[i], xtl_frame_header(xtl_print_data, printer.written[i + 1].size()), __LINE__);
+			CHECK(printer.written[i + 1].size() <= 4096);
+			append(joined, printer.written[i + 1]);
+		}
+		same(joined, stream, __LINE__);
+	}
+	{
+		// XTL cartridge number, and the short reply when there is none.
+		Pretend printer;
+		Bytes reply = {0xc3, 0, 0, 0, 0x89, 0x60, 0x10, 0x01, 0x47, 0x00, '1', '8', '6', '8', '8', '1', '0'};
+		reply.resize(7 + 130, 0);
+		printer.script = {reply};
 		CHECK(ask_xtl_cartridge(printer.port()) == 1868810);
 		Pretend empty;
-		empty.replies = {0xc3, 0, 0, 0, 0x0a, 0x60, 0x10, 0x01, 0x47, 0x00};
+		empty.script = {{0xc3, 0, 0, 0, 0x0a, 0x60, 0x10, 0x01, 0x47, 0x00}};
 		CHECK(ask_xtl_cartridge(empty.port()) == 0);
 	}
 	{
-		// Rhino 6000+, two labels with cutting: one job each.
+		// A stale reply left over from before is not taken for the answer.
 		Pretend printer;
-		printer.replies = {0, 0, 0, 0, 0, 0x11, 0x11, 0, 0x40, 0, 0, 0, 0, 0, 0x11, 0x11, 0};
+		printer.waiting = {0xc3, 0, 0, 0, 0x11, 0x60, 0x10, 0x01, 0x80, 0x10, 0, 0, 0, 0, 0, 0, 0};
+		printer.script = {xtl_ready};
+		CHECK(ask_xtl_status(printer.port()).problems == 0);
+		Pretend rhino;
+		rhino.waiting = {0x00, 0x00};
+		rhino.script = {{0x40}};
+		CHECK(ask_rhino(rhino.port()).problems == 0);
+	}
+	{
+		// No reply, a short one, and one for the wrong request.
+		Pretend silent;
+		CHECK(!ask_xtl_status(silent.port()).answered);
+		CHECK(!ask_rhino(silent.port()).answered);
+		CHECK(!ask_rhino_version(silent.port()));
+		CHECK(ask_rhino_extended(silent.port()).empty());
+		Pretend brief;
+		brief.script = {{0xc3, 0, 0, 0, 0x11, 0x60, 0x10, 0x01, 0x80, 0, 0}};
+		CHECK(!ask_xtl_status(brief.port()).answered);
+		Pretend wrong;
+		wrong.script = {{0xc3, 0, 0, 0, 0x11, 0x60, 0x10, 0x01, 0x47, 0, 0, 0, 0, 0, 0, 0, 0}};
+		CHECK(!ask_xtl_status(wrong.port()).answered);
+		// A version of no characters is still an answer.
+		Pretend terse;
+		terse.script = {{0x00}};
+		const auto version = ask_rhino_version(terse.port());
+		CHECK(version && version->empty());
+	}
+	{
+		// Rhino 6000+, two labels with cutting: zeros first, then the cut
+		// mode, then one job each.
+		Pretend printer;
+		printer.script = {{}, rhino_idle, {}, {0x40}, {}, rhino_idle};
 		const Model& model = *find_model("rhino6000plus");
-		print(printer.port(), model, *find_tape(model, "12"), {page, page}, Options{}, quiet);
-		CHECK(printer.written.size() == 6);
-		same(printer.written[0], {0x1b, 0x58}, __LINE__);
-		same(printer.written[1], {0x1b, 0x70, 0x30}, __LINE__);
-		same(printer.written[2], {0x1b, 0x41}, __LINE__);
-		CHECK(printer.written[3] == printer.written[5] && printer.written[3].size() > 100);
-		same(printer.written[4], {0x1b, 0x58}, __LINE__);
+		const Tape& tape = *find_tape(model, "12");
+		print(printer.port(), model, tape, {page, page}, options, quiet);
+		CHECK(printer.written.size() == 7);
+		same(printer.written[0], Bytes(16, 0), __LINE__);
+		same(printer.written[1], {0x1b, 0x58}, __LINE__);
+		same(printer.written[2], {0x1b, 0x70, 0x30}, __LINE__);
+		same(printer.written[3], {0x1b, 0x41}, __LINE__);
+		const Bytes job = rhino_job({lay_on_tape(page, model, tape, options)}, model, tape, options);
+		same(printer.written[4], job, __LINE__);
+		same(printer.written[5], {0x1b, 0x58}, __LINE__);
+		same(printer.written[6], job, __LINE__);
 	}
 	{
 		// The same without cutting: chain mark mode, a single job.
 		Pretend printer;
-		printer.replies = {0, 0, 0, 0, 0, 0x11, 0x11, 0, 0x40};
+		printer.script = {{}, rhino_idle, {}, {0x40}};
 		const Model& model = *find_model("rhino6000plus");
-		Options options;
-		options.cut = false;
-		print(printer.port(), model, *find_tape(model, "12"), {page, page}, options, quiet);
-		CHECK(printer.written.size() == 4);
-		same(printer.written[1], {0x1b, 0x70, 0x31}, __LINE__);
+		const Tape& tape = *find_tape(model, "12");
+		Options chained = options;
+		chained.cut = false;
+		print(printer.port(), model, tape, {page, page}, chained, quiet);
+		CHECK(printer.written.size() == 5);
+		same(printer.written[2], {0x1b, 0x70, 0x31}, __LINE__);
+		const Dots lines = lay_on_tape(page, model, tape, chained);
+		same(printer.written[4], rhino_job({lines, lines}, model, tape, chained), __LINE__);
 	}
 	{
-		// To a file: nothing is asked, and the job is all that is written.
+		// To a file: nothing is asked, but the cut mode is still set and
+		// each label is still its own job.
 		Pretend printer;
 		Port port = printer.port();
 		port.read = nullptr;
 		const Model& model = *find_model("rhino6000plus");
-		print(port, model, *find_tape(model, "12"), {page, page}, Options{}, quiet);
-		CHECK(printer.written.size() == 1);
-		CHECK(printer.written[0][0] == 0 && printer.written[0][16] == 0x1b && printer.written[0][17] == 0x43);
+		const Tape& tape = *find_tape(model, "12");
+		print(port, model, tape, {page, page}, options, quiet);
+		const Bytes job = rhino_job({lay_on_tape(page, model, tape, options)}, model, tape, options);
+		Bytes want = {0x1b, 0x70, 0x30};
+		append(want, job);
+		append(want, job);
+		same(join(printer.written, 0), want, __LINE__);
+
+		// An original 6000 gets the job and nothing else.
+		Pretend old;
+		Port old_port = old.port();
+		old_port.read = nullptr;
+		const Model& plain = *find_model("rhino6000");
+		print(old_port, plain, tape, {page}, options, quiet);
+		same(join(old.written, 0), rhino_job({lay_on_tape(page, plain, tape, options)}, plain, tape, options), __LINE__);
 	}
 	{
-		// A printer with no cassette is waited for, then given up on.
+		// A printer with no cassette is waited for, then given up on; unless
+		// told to print regardless.
 		Pretend printer;
-		printer.replies = Bytes(1000, 0x00);
+		printer.script = vector<Bytes>(1000, Bytes{0x00});
 		const Model& model = *find_model("rhino6000");
 		bool threw = false;
 		try {
@@ -436,7 +528,76 @@ static void conversations() {
 			threw = true;
 		}
 		CHECK(threw);
+
+		Pretend forced;
+		Options regardless = options;
+		regardless.ignore_status = true;
+		print(forced.port(), model, *find_tape(model, "12"), {page}, regardless, quiet);
+		CHECK(forced.written.size() == 2 && forced.written[1].size() > 100);
+
+		// A 6000+ that stays busy is not printed on as if it were idle.
+		Pretend busy;
+		busy.script = vector<Bytes>(1000, Bytes{1, 0, 0, 0, 0, 0, 0, 0});
+		threw = false;
+		try {
+			wait_while_rhino_busy(busy.port(), 200);
+		}
+		catch(const std::runtime_error&) {
+			threw = true;
+		}
+		CHECK(threw);
 	}
+}
+
+// Where each tape's printable band is, as docs/PROTOCOL.md gives it.
+static void bands() {
+	struct Band { const char* model; const char* tape; int first, last; };
+	const Band want[] = {
+		{"rhino6000plus", "6", 42, 79}, {"rhino6000plus", "9", 36, 85}, {"rhino6000plus", "12", 27, 94}, {"rhino6000plus", "19", 7, 118},
+		{"rhino6000plus", "24", 0, 126}, {"rhino6000", "9", 36, 85},
+		{"rhino6500", "6", 41, 78}, {"rhino6500", "9", 39, 88}, {"rhino6500", "12", 32, 99}, {"rhino6500", "19", 2, 113}, {"rhino6500", "24", 0, 127},
+		{"xtl300", "6", 9, 64}, {"xtl300", "9", 12, 102}, {"xtl300", "12", 26, 124}, {"xtl300", "19", 23, 204}, {"xtl300", "24", 8, 248},
+		{"xtl300", "6hs", 15, 59}, {"xtl300", "12hs", 26, 124}, {"xtl300", "24hs", 8, 248},
+		{"xtl500", "6", 9, 64}, {"xtl500", "9", 10, 100}, {"xtl500", "12", 24, 122}, {"xtl500", "19", 23, 204}, {"xtl500", "24", 26, 266},
+		{"xtl500", "41", 24, 466}, {"xtl500", "54", 20, 612}, {"xtl500", "6hs", 15, 59}, {"xtl500", "12hs", 24, 122}, {"xtl500", "24hs", 26, 266},
+		{"xtl500", "54hs", 24, 609},
+	};
+	for(const auto& b : want) {
+		const Tape* tape = find_tape(*find_model(b.model), b.tape);
+		CHECK(tape && tape->first == b.first && tape->first + tape->count - 1 == b.last);
+	}
+}
+
+static void xtl_corner_cases() {
+	const Model& model = *find_model("xtl300");
+	Options options;
+
+	// A blank first label: the line width still gets sent, with the first
+	// line that has dots.
+	Dots blank(16, 3), inked(16, 1);
+	inked.at(0, 0) = 1;
+	const Bytes want = {0x01, 0x1e, 0x01, 0x08, 1, 0, 0, 0,
+	                    0x01, 0x0a, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x02,
+	                    0x01, 0x07,
+	                    0x01, 0x03, 0x58, 0x02, 0, 0, 0x01, 0x04, 0x98, 0, 0, 0, 0x01, 0x0c, 0x02, 0x00,
+	                    0x01, 0x0b, 0x00, 0x01, 0x0a, 0x01, 0x01, 0x01, 0x80, 0x01, 0x02, 0x01, 0x1f};
+	same(xtl_stream({blank, inked}, model, options), want, __LINE__);
+
+	// More blank lines at the top than the 16-bit distance can hold: the
+	// rest go as lines.
+	Dots deep(8, 7672);
+	deep.at(0, 7671) = 1;
+	const Bytes stream = xtl_stream({deep}, model, options);
+	const Bytes head = {0x01, 0x03, 0xfa, 0xff, 0, 0, 0x01, 0x04, 0x98, 0, 0, 0, 0x01, 0x0c, 0x01, 0x00,
+	                    0x01, 0x0a, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x0b, 0x00, 0x01, 0x0a, 0x01, 0x01, 0x01, 0x80, 0x01, 0x02, 0x01, 0x1f};
+	same(Bytes(stream.begin() + 8, stream.end()), head, __LINE__);
+
+	// A silly offset loses the picture and nothing worse.
+	options.offset = 2000000000;
+	int lost = 0;
+	Dots dot(8, 1);
+	dot.at(0, 0) = 1;
+	CHECK(lay_on_tape(dot, model, model.tapes[0], options, &lost).row_is_blank(0) && lost == 1);
 }
 
 int main() {
@@ -452,6 +613,8 @@ int main() {
 	layout();
 	pattern();
 	conversations();
+	bands();
+	xtl_corner_cases();
 
 	if(failures) {
 		cerr << "test_dymo: " << failures << " failed" << endl;

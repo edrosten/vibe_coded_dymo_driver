@@ -80,12 +80,13 @@ inline const Model* model_for(int product, const string& id) {
 
 // Only the 6000+ is known to answer a version request.
 inline const Model* guess_rhino(const Port& port, const Log& log) {
-	const string version = ask_rhino_version(port);
-	if(version.empty()) {
-		log("No answer to a version request: treating this as an original Rhino 6000.");
+	rhino_wake(port);
+	const auto version = ask_rhino_version(port);
+	if(!version) {
+		log("No answer to a version request: treating this as an original Rhino 6000. (--model skips this question.)");
 		return find_model("rhino6000");
 	}
-	log("Firmware version \"" + version + "\": treating this as a Rhino 6000+.");
+	log("Firmware version \"" + *version + "\": treating this as a Rhino 6000+.");
 	return find_model("rhino6000plus");
 }
 
@@ -100,33 +101,40 @@ struct Descriptor {
 	}
 };
 
+// The descriptor is non-blocking throughout, so that a printer which stops
+// taking data is noticed and not waited on for ever.
 inline void write_all(int fd, const Bytes& bytes) {
+	constexpr int patience_ms = 60000;
 	size_t done = 0;
 	while(done < bytes.size()) {
 		const ssize_t n = ::write(fd, bytes.data() + done, bytes.size() - done);
-		if(n < 0 && (errno == EINTR || errno == EAGAIN))
+		if(n > 0) {
+			done += n;
 			continue;
-		if(n < 0)
+		}
+		if(n < 0 && errno != EINTR && errno != EAGAIN)
 			throw std::runtime_error(string("write failed: ") + strerror(errno));
-		done += n;
+
+		pollfd p = {fd, POLLOUT, 0};
+		if(poll(&p, 1, patience_ms) == 0)
+			throw std::runtime_error("the printer has stopped taking data");
 	}
 }
 
-// usblp's read returns at once with nothing when the printer has nothing to
-// say, so poll and try again until the time is up.
+// usblp gives EAGAIN when the printer has nothing to say, so keep trying
+// until the time is up. A failed read is treated as silence: a printer that
+// cannot be heard is still worth printing on.
 inline Bytes read_some(int fd, size_t want, int timeout_ms) {
 	Bytes got(want);
 	const auto give_up = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
 	for(;;) {
-		pollfd p = {fd, POLLIN, 0};
-		poll(&p, 1, 20);
 		const ssize_t n = ::read(fd, got.data(), want);
 		if(n > 0) {
 			got.resize(n);
 			return got;
 		}
-		if(n < 0 && errno != EAGAIN && errno != EINTR)
-			throw std::runtime_error(string("read failed: ") + strerror(errno));
+		if(n < 0 && errno == ENODEV)
+			throw std::runtime_error("the printer has gone away");
 		if(std::chrono::steady_clock::now() >= give_up)
 			return {};
 		pause_ms(10);
@@ -142,17 +150,8 @@ inline Port open_port(const string& path, bool two_way) {
 	const auto keep = std::make_shared<Descriptor>(fd);
 
 	Port port;
-	if(two_way) {
-		// Writes should block until the printer has taken everything.
-		fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
-		port.read = [keep](size_t want, int timeout_ms) {
-			const int flags = fcntl(keep->fd, F_GETFL);
-			fcntl(keep->fd, F_SETFL, flags | O_NONBLOCK);
-			const Bytes got = read_some(keep->fd, want, timeout_ms);
-			fcntl(keep->fd, F_SETFL, flags);
-			return got;
-		};
-	}
+	if(two_way)
+		port.read = [keep](size_t want, int timeout_ms) { return read_some(keep->fd, want, timeout_ms); };
 	port.write = [keep](const Bytes& bytes) { write_all(keep->fd, bytes); };
 	return port;
 }

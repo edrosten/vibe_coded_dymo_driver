@@ -76,17 +76,19 @@ inline vector<Tape> rhino_tapes() {
 		{"9", 9, false, 64, 36, 50, 39, 84},
 		{"12", 12, false, 86, 27, 68, 32, 93},
 		{"19", 19, false, 136, 7, 112, 16, 109},
-		{"24", 24, false, 170, 0, 128, 1, 125},
+		{"24", 24, false, 170, 0, 127, 1, 125},   // DYMO ID's +1 correction pushes one row off the head
 	};
 }
 
 // DYMO ID never drives a 6500, so all there is to go on is the older driver's
-// own table, which differs from the 6000's by a few dots.
+// own table for its named paper sizes. Taken without the few dots that
+// driver subtracts in its default alignment: on a 6000 the same subtraction
+// put 9 mm pictures partly off the tape. Unchecked on hardware.
 inline vector<Tape> rhino6500_tapes() {
 	return {
-		{"6", 6, false, 44, 43, 38, 46, 79},
-		{"9", 9, false, 64, 45, 50, 39, 84},
-		{"12", 12, false, 86, 36, 68, 32, 93},
+		{"6", 6, false, 44, 41, 38, 46, 79},
+		{"9", 9, false, 64, 39, 50, 39, 84},
+		{"12", 12, false, 86, 32, 68, 32, 93},
 		{"19", 19, false, 136, 2, 112, 16, 109},
 		{"24", 24, false, 170, 0, 128, 1, 125},
 	};
@@ -111,16 +113,16 @@ inline vector<Tape> xtl300_tapes() {
 inline vector<Tape> xtl500_tapes() {
 	return {
 		{"6", 6, false, 71, 9, 56, 0, 0},
-		{"9", 9, false, 104, 10, 90, 0, 0},
+		{"9", 9, false, 104, 10, 91, 0, 0},
 		{"12", 12, false, 142, 24, 99, 0, 0},
 		{"19", 19, false, 224, 23, 182, 0, 0},
 		{"24", 24, false, 284, 26, 241, 0, 0},
-		{"41", 41, false, 484, 25, 442, 0, 0},
-		{"54", 54, false, 632, 22, 590, 0, 0},
+		{"41", 41, false, 484, 24, 443, 0, 0},
+		{"54", 54, false, 632, 20, 593, 0, 0},
 		{"6hs", 6, true, 71, 15, 45, 0, 0},
 		{"12hs", 12, true, 142, 24, 99, 0, 0},
 		{"24hs", 24, true, 284, 26, 241, 0, 0},
-		{"54hs", 54, true, 632, 30, 571, 0, 0},
+		{"54hs", 54, true, 632, 24, 586, 0, 0},
 	};
 }
 
@@ -214,6 +216,11 @@ struct Options {
 	bool whole_head = false;
 	int colour = 0;             // Rhino tape colour code, 0..12. 0 is black on white
 	std::uint32_t job_id = 1;   // XTL
+	// Send the job whatever the printer says about itself. The meanings of
+	// the status bits are DYMO's and unproven, so there has to be a way past.
+	bool ignore_status = false;
+	// Rhino 6000+: how long to leave between the jobs of a run of cut labels.
+	int job_gap_ms = 2000;
 };
 
 // A page is a picture the way the printer sees it: each row is one line of
@@ -238,8 +245,8 @@ inline Dots lay_on_tape(const Dots& page, const Model& model, const Tape& tape, 
 		for(int x = 0; x < count; x++) {
 			if(!band.at(x, y))
 				continue;
-			const int across = x + options.offset;
-			// The left of a page is the last pixel of an XTL line but the
+			const int across = x + std::clamp(options.offset, -4096, 4096);
+			// The left of a page is the first pixel of an XTL line but the
 			// highest dot of a Rhino's head. See PROTOCOL.md on orientation.
 			const int position = model.family == Family::Rhino ? first + count - 1 - across : first + across;
 			if(position >= 0 && position < width)
@@ -424,8 +431,11 @@ inline void xtl_blank_lines(Bytes& out, int lines) {
 
 // One label on continuous tape. Blank lines at the top are not sent as lines:
 // they are added to the feed-before-printing distance, which is in 1/100 mm.
-inline void xtl_label(Bytes& out, const Dots& lines, bool first_label) {
+inline void xtl_label(Bytes& out, const Dots& lines, bool& width_sent) {
 	constexpr int lead_in = 600;   // 6.00 mm, what the Windows driver asks for on continuous tape
+	// The distance is sent as 16 bits. Blank lines beyond what fits go as
+	// lines.
+	constexpr int most_folded = 7669;
 	int tab = -1;
 	int blank = 0;
 	bool started = false;
@@ -440,11 +450,16 @@ inline void xtl_label(Bytes& out, const Dots& lines, bool first_label) {
 
 		if(!started) {
 			// 300 lines to the inch, so 127 / 15 hundredths of a mm each.
-			const int feed = blank * 127 / 15 + lead_in;
+			const int folded = std::min(blank, most_folded);
+			const int feed = folded * 127 / 15 + lead_in;
 			append(out, {0x01, 0x03, static_cast<unsigned char>(feed), static_cast<unsigned char>(feed >> 8), 0, 0});
 			append(out, {0x01, 0x04, 0x98, 0, 0, 0});
-			if(first_label)
+			// The Windows driver says how wide its lines are once a job,
+			// with the first line that has dots in it.
+			if(!width_sent)
 				append(out, {0x01, 0x0c, static_cast<unsigned char>(std::min<size_t>(line.size(), 255)), 0});
+			width_sent = true;
+			xtl_blank_lines(out, blank - folded);
 			started = true;
 		}
 		else
@@ -468,6 +483,7 @@ inline Bytes xtl_stream(const vector<Dots>& labels, const Model& model, const Op
 	for(int i = 0; i < 4; i++)
 		out.push_back(static_cast<unsigned char>(options.job_id >> (8 * i)));
 
+	bool width_sent = false;
 	for(size_t i = 0; i < labels.size(); i++) {
 		if(i != 0) {
 			if(model.cut_command && options.cut)
@@ -475,7 +491,7 @@ inline Bytes xtl_stream(const vector<Dots>& labels, const Model& model, const Op
 			else
 				append(out, {0x01, 0x07});
 		}
-		xtl_label(out, labels[i], i == 0);
+		xtl_label(out, labels[i], width_sent);
 	}
 
 	// The Windows driver always ends an XTL 500 job with a cut.
@@ -501,6 +517,7 @@ enum Problem : unsigned {
 	cutter_jam = 1 << 7,
 	cassette_unreadable = 1 << 8,
 	printer_error = 1 << 9,
+	something_odd = 1 << 10,
 };
 
 struct Status {
@@ -510,15 +527,17 @@ struct Status {
 	Bytes raw;
 };
 
-// Things that stop a job, as opposed to things worth a mention.
-constexpr unsigned stoppers = ~static_cast<unsigned>(tape_low);
+// Things that stop a job, as opposed to things worth a mention. These are
+// the ones DYMO's own driver holds a job for. The rest are reported and the
+// job goes ahead, because the meanings of those bits are less certain.
+constexpr unsigned stoppers = no_cassette | door_open | tape_jam | no_power | printer_error;
 
 inline string describe(const Status& status) {
 	static const std::pair<unsigned, const char*> names[] = {
 		{no_cassette, "no tape cassette"}, {door_open, "cassette door open"}, {tape_jam, "tape jammed or blocking the exit"},
 		{out_of_tape, "out of tape"}, {tape_low, "tape running low"}, {no_power, "battery too low to print"},
 		{head_hot, "print head too hot"}, {cutter_jam, "cutter jammed"}, {cassette_unreadable, "cannot read the cassette"},
-		{printer_error, "printer reports an error"},
+		{printer_error, "printer reports an error"}, {something_odd, "printer reports a fault this driver does not know"},
 	};
 
 	if(!status.answered)
@@ -561,21 +580,21 @@ inline Status xtl_status(const Bytes& d) {
 	if(power == 2)
 		status.problems |= no_power;
 	if(power == 1 || power == 3)
-		status.problems |= printer_error;
+		status.problems |= something_odd;
 	if(door == 1)
 		status.problems |= door_open;
 	if(door >= 2)
-		status.problems |= printer_error;
+		status.problems |= something_odd;
 	if(cassette == 1 || cassette == 3)
 		status.problems |= no_cassette;
 	if(head == 2)
 		status.problems |= head_hot;
 	if(head == 1 || head == 3)
-		status.problems |= printer_error;
+		status.problems |= something_odd;
 	if(cutter == 6)
 		status.problems |= cutter_jam;
 	if(cutter == 7)
-		status.problems |= printer_error;
+		status.problems |= something_odd;
 	if(label == 1 || label == 2)
 		status.problems |= tape_low;
 	if(label == 3)
@@ -583,7 +602,7 @@ inline Status xtl_status(const Bytes& d) {
 	if(label == 6)
 		status.problems |= tape_jam;
 	if(label == 7)
-		status.problems |= printer_error;
+		status.problems |= something_odd;
 	if(memory == 3)
 		status.problems |= cassette_unreadable;
 	if(printing == 7)
@@ -627,7 +646,23 @@ inline Bytes read_exactly(const Port& port, size_t want, int timeout_ms) {
 
 constexpr int reply_timeout_ms = 2000;
 
+// Throw away anything the printer has already sent. A reply that came late,
+// or was longer than expected, would otherwise be taken for the answer to
+// the next question.
+inline void drain(const Port& port) {
+	for(int i = 0; i < 64 && !port.read(512, 30).empty(); i++)
+		;
+}
+
+// A Rhino may have been left part way through a line by a job that was cut
+// short. Sixteen zero bytes finish any such line; DYMO's driver sends them
+// before anything else.
+inline void rhino_wake(const Port& port) {
+	port.write(Bytes(rhino_preamble, 0));
+}
+
 inline Status ask_rhino(const Port& port) {
+	drain(port);
 	port.write({ESC, 'A'});
 	const Bytes reply = read_exactly(port, 1, reply_timeout_ms);
 	return reply.empty() ? Status{} : rhino_status(reply[0]);
@@ -636,17 +671,19 @@ inline Status ask_rhino(const Port& port) {
 // Rhino 6000+ only: eight bytes, the first of which is 1 while the printer
 // is busy. Empty if the printer does not answer, as an original 6000 may not.
 inline Bytes ask_rhino_extended(const Port& port) {
+	drain(port);
 	port.write({ESC, 'X'});
 	const Bytes reply = read_exactly(port, 8, reply_timeout_ms);
 	return reply.size() == 8 ? reply : Bytes{};
 }
 
-// Rhino 6000+ firmware version text. Empty if the printer does not answer.
-inline string ask_rhino_version(const Port& port) {
+// Rhino 6000+ firmware version text. Nothing if the printer does not answer.
+inline optional<string> ask_rhino_version(const Port& port) {
+	drain(port);
 	port.write({ESC, 'V'});
 	const Bytes length = read_exactly(port, 1, reply_timeout_ms);
 	if(length.empty())
-		return "";
+		return std::nullopt;
 	const Bytes text = read_exactly(port, length[0], reply_timeout_ms);
 	return string(text.begin(), text.end());
 }
@@ -654,6 +691,7 @@ inline string ask_rhino_version(const Port& port) {
 // Send an XTL request and give back the reply's payload after its two-byte
 // prefix. Empty if there was no proper reply.
 inline Bytes ask_xtl(const Port& port, unsigned char opcode) {
+	drain(port);
 	port.write(xtl_frame(xtl_request, {0x01, opcode}));
 
 	const Bytes header = read_exactly(port, 7, reply_timeout_ms);
@@ -725,8 +763,10 @@ inline bool wait_while_rhino_busy(const Port& port, int patience_ms = 60000) {
 		const Bytes status = ask_rhino_extended(port);
 		if(status.empty())
 			return false;
-		if(status[0] != 1 || std::chrono::steady_clock::now() > give_up)
+		if(status[0] != 1)
 			return true;
+		if(std::chrono::steady_clock::now() > give_up)
+			throw std::runtime_error("printer still busy");
 		pause_ms(100);
 	}
 }
@@ -753,7 +793,7 @@ inline void print(const Port& port, const Model& model, const Tape& tape, const 
 	}
 
 	if(model.family == Family::Xtl) {
-		if(port.read)
+		if(port.read && !options.ignore_status)
 			wait_until_ready(port, model, log);
 		send_xtl_stream(port, xtl_stream(labels, model, options));
 		return;
@@ -761,15 +801,20 @@ inline void print(const Port& port, const Model& model, const Tape& tape, const 
 
 	// A 6000+ is told beforehand whether to cut when a job ends, and cuts
 	// once per job. So with cutting on, every label is a job of its own.
-	const bool job_each = model.cut_mode && options.cut && port.read;
+	// The mode is set before any raster, never in the middle of a job.
+	const bool job_each = model.cut_mode && options.cut;
 	bool extended = false;
-	if(model.cut_mode && port.read) {
-		extended = wait_while_rhino_busy(port);
-		if(!extended)
-			log("No answer to the extended status request. Is this an original Rhino 6000?");
+	if(port.read)
+		rhino_wake(port);
+	if(model.cut_mode) {
+		if(port.read) {
+			extended = wait_while_rhino_busy(port);
+			if(!extended)
+				log("No answer to the extended status request. Is this an original Rhino 6000?");
+		}
 		port.write({ESC, 'p', static_cast<unsigned char>(options.cut ? '0' : '1')});
 	}
-	if(port.read)
+	if(port.read && !options.ignore_status)
 		wait_until_ready(port, model, log);
 
 	if(!job_each) {
@@ -778,11 +823,11 @@ inline void print(const Port& port, const Model& model, const Tape& tape, const 
 	}
 	for(size_t i = 0; i < labels.size(); i++) {
 		port.write(rhino_job({labels[i]}, model, tape, options));
-		if(i + 1 == labels.size())
-			break;
+		if(i + 1 == labels.size() || !port.read)
+			continue;
 		// Nothing in the stream marks the end of a job, so give the printer
 		// time to notice it has run dry and cut before more arrives.
-		pause_ms(2000);
+		pause_ms(options.job_gap_ms);
 		if(extended)
 			wait_while_rhino_busy(port);
 	}

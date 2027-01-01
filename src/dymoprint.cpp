@@ -23,9 +23,11 @@ static const char* usage = R"(usage: dymoprint [options] picture.pgm ...
   --output FILE     write the job to FILE; no printer is asked anything
   --model NAME      rhino6000plus rhino6000 rhino6500 xtl300 xtl500
                     (default: worked out from the device)
-  --tape NAME       6 9 12 19 24, and 6hs 12hs 24hs for XTL heat-shrink tube
+  --tape NAME       6 9 12 19 24 (41 54 on an XTL 500), and on an XTL
+                    6hs 12hs 24hs (54hs) for heat-shrink tube
                     (default: 12, or whatever an XTL says is loaded)
   --offset N        move the picture N dots towards its top edge
+  --force           print whatever the printer says about itself
   --no-cut          do not cut between labels; mark the joins instead
   --threshold       black or white at mid grey (default: error diffusion)
   --page            pictures are already turned: each row is one line across
@@ -39,6 +41,20 @@ struct Arguments {
 	Options options;
 	vector<string> pictures;
 };
+
+static int number(const string& option, const string& text, int low, int high) {
+	size_t used = 0;
+	int n = 0;
+	try {
+		n = std::stoi(text, &used);
+	}
+	catch(const std::exception&) {
+		used = 0;
+	}
+	if(used == 0 || used != text.size() || n < low || n > high)
+		throw std::runtime_error(option + " needs a whole number from " + std::to_string(low) + " to " + std::to_string(high) + ", not \"" + text + "\"");
+	return n;
+}
 
 static Arguments parse(int argc, char** argv) {
 	Arguments a;
@@ -60,6 +76,8 @@ static Arguments parse(int argc, char** argv) {
 			a.threshold = true;
 		else if(arg == "--page")
 			a.page = true;
+		else if(arg == "--force")
+			a.options.ignore_status = true;
 		else if(arg == "--no-cut")
 			a.options.cut = false;
 		else if(arg == "--device")
@@ -71,20 +89,26 @@ static Arguments parse(int argc, char** argv) {
 		else if(arg == "--tape")
 			a.tape = value();
 		else if(arg == "--offset")
-			a.options.offset = std::stoi(value());
+			a.options.offset = number(arg, value(), -1024, 1024);
 		else if(arg == "--colour")
-			a.options.colour = std::stoi(value());
+			a.options.colour = number(arg, value(), 0, 12);
 		else if(arg == "--help" || arg == "-h") {
 			cout << usage;
 			exit(0);
 		}
-		else if(arg.compare(0, 2, "--") == 0)
+		else if(arg.size() > 1 && arg[0] == '-')
 			throw std::runtime_error("unknown option " + arg);
 		else
 			a.pictures.push_back(arg);
 	}
-	if(a.options.colour < 0 || a.options.colour > 12)
-		throw std::runtime_error("--colour must be 0 to 12");
+	if(a.status && (!a.output.empty() || a.pattern || !a.pictures.empty()))
+		throw std::runtime_error("--status asks a printer and does nothing else; it cannot go with --output, --test-pattern or pictures");
+	if(a.pattern && !a.pictures.empty())
+		throw std::runtime_error("--test-pattern prints on its own; leave the pictures out");
+	if(a.pattern && a.options.offset != 0)
+		throw std::runtime_error("--test-pattern uses the whole head; --offset does not apply");
+	if(!a.output.empty() && !a.device.empty())
+		throw std::runtime_error("give --device or --output, not both");
 	return a;
 }
 
@@ -110,6 +134,8 @@ static string hex(const Bytes& bytes) {
 }
 
 static void show_status(const Port& port, const Model& model) {
+	if(model.family == Family::Rhino)
+		rhino_wake(port);
 	const Status status = ask_status(port, model);
 	cout << model.description << ": " << describe(status) << endl;
 	if(status.answered)
@@ -129,7 +155,8 @@ static void show_status(const Port& port, const Model& model) {
 	else if(model.cut_mode) {
 		const Bytes extended = ask_rhino_extended(port);
 		cout << "extended status: " << (extended.empty() ? "no answer" : hex(extended)) << endl;
-		cout << "firmware: " << ask_rhino_version(port) << endl;
+		const auto version = ask_rhino_version(port);
+		cout << "firmware: " << (version ? *version : "no answer") << endl;
 	}
 }
 
@@ -158,6 +185,12 @@ static int run(int argc, char** argv) {
 	const Model* model = a.model.empty() ? nullptr : find_model(a.model);
 	if(!a.model.empty() && !model)
 		throw std::runtime_error("unknown model " + a.model);
+
+	// Read the pictures before anything is opened, so that a bad file name
+	// sends nothing to the printer.
+	vector<Dots> pages;
+	for(const auto& path : a.pictures)
+		pages.push_back(load(path, a.threshold, a.page));
 
 	Port port;
 	if(!a.output.empty()) {
@@ -202,31 +235,32 @@ static int run(int argc, char** argv) {
 		if(!tape)
 			throw std::runtime_error("no tape called " + a.tape + " for this model");
 	}
-	else if(model->family == Family::Xtl && port.read) {
+	if(model->family == Family::Xtl && port.read) {
+		// An XTL knows what is loaded. Believe it over a guess, but not over
+		// the user: the table of part numbers is unproven.
 		const int part = ask_xtl_cartridge(port);
 		const auto cartridge = xtl_cartridge(part);
-		if(cartridge && !cartridge->continuous)
-			throw std::runtime_error("cartridge " + std::to_string(part) + " holds pre-sized labels, which this driver cannot print yet");
-		if(cartridge)
-			tape = find_tape(*model, cartridge->mm, cartridge->heat_shrink);
-		if(tape)
-			log("Cartridge " + std::to_string(part) + ": tape " + tape->name);
-		else
-			log("Could not tell what cartridge is loaded (part number " + std::to_string(part) + ").");
+		const Tape* loaded = cartridge && cartridge->continuous ? find_tape(*model, cartridge->mm, cartridge->heat_shrink) : nullptr;
+		if(cartridge && !cartridge->continuous && !a.options.ignore_status)
+			throw std::runtime_error("cartridge " + std::to_string(part) + " holds pre-sized labels, which this driver cannot print yet (--force to try anyway)");
+		if(loaded)
+			log("Cartridge " + std::to_string(part) + ": tape " + loaded->name);
+		if(tape && loaded && tape != loaded)
+			log(string("Warning: the printer says tape ") + loaded->name + " is loaded, not " + tape->name + ". Printing for " + tape->name + " as asked.");
+		if(!tape)
+			tape = loaded;
+		if(!tape)
+			throw std::runtime_error("cannot tell what cartridge is loaded (part number " + std::to_string(part) + "); give --tape");
 	}
 	if(!tape) {
 		tape = find_tape(*model, "12");
 		log("Assuming 12 mm tape. Say --tape if that is wrong.");
 	}
 
-	vector<Dots> pages;
 	if(a.pattern) {
 		pages.push_back(test_pattern(*model, *tape));
 		a.options.whole_head = true;
-		a.options.offset = 0;
 	}
-	for(const auto& path : a.pictures)
-		pages.push_back(load(path, a.threshold, a.page));
 
 	print(port, *model, *tape, pages, a.options, log);
 	log("Sent " + std::to_string(pages.size()) + (pages.size() == 1 ? " label." : " labels."));
