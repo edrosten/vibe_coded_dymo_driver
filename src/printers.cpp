@@ -13,25 +13,42 @@ using namespace std;
 // These are the least certain numbers here.
 struct Tape {
 	string name;
-	int bytes;   // bytes in a line as sent
-	int first;   // first position that lands on the printable part of the tape
-	int count;   // how many positions do
+	unsigned char bytes;   // bytes in a line as sent
+	int first;             // first position that lands on the printable part of the tape
+	int count;             // how many positions do
 };
 
 // A Rhino prints heat-shrink tube exactly as it prints tape.
 static const vector<Tape> rhino_tapes = {
 	{"6", 16, 42, 38}, {"9", 16, 36, 50}, {"12", 16, 27, 68}, {"19", 16, 7, 112}, {"24", 16, 0, 127},
 };
-static const vector<Tape> xtl_tapes = {
-	{"6", 9, 9, 56}, {"9", 13, 12, 91}, {"12", 18, 26, 99}, {"19", 28, 23, 182}, {"24", 32, 8, 241},
-	{"6hs", 9, 15, 45},   // 6 mm heat-shrink tube. Wider tube prints as tape
+
+struct Printer {
+	string name;
+	bool xtl;    // speaks the XTL protocol, not the Rhino one
+	bool cuts;   // a Rhino 6000+, which is told in each job to cut after it
+	vector<Tape> tapes;
 };
 
-static Tape find_tape(const vector<Tape>& tapes, const string& name) {
-	for(const Tape& tape : tapes)
-		if(tape.name == name)
-			return tape;
-	throw runtime_error(format("unknown tape {}", name));
+static const vector<Printer> printers = {
+	{.name = "rhino6000", .xtl = false, .cuts = false, .tapes = rhino_tapes},
+	{.name = "rhino6000plus", .xtl = false, .cuts = true, .tapes = rhino_tapes},
+	{.name = "xtl300", .xtl = true, .cuts = false, .tapes = {
+		{"6", 9, 9, 56}, {"9", 13, 12, 91}, {"12", 18, 26, 99}, {"19", 28, 23, 182}, {"24", 32, 8, 241},
+		{"6hs", 9, 15, 45},   // 6 mm heat-shrink tube. Wider tube prints as tape
+	}},
+};
+
+// The printer or tape called `name`.
+template<class Named>
+static Named find(const vector<Named>& all, const string& name, const string& what) {
+	string names;
+	for(const Named& one : all) {
+		if(one.name == name)
+			return one;
+		names += " " + one.name;
+	}
+	throw runtime_error(format("unknown {} {}. There are:{}", what, name, names));
 }
 
 // Rhino: ESC commands, and lines that start with SYN. The numbers are the
@@ -64,7 +81,7 @@ static Bytes rhino_job(const Image& dots, const Tape& tape, bool cuts) {
 			if(dots.at(x, y))
 				line[d / 8] |= 1 << (d % 8);
 		}
-		job.insert(job.end(), {ESC, 'D', static_cast<unsigned char>(line.size()), SYN});
+		job.insert(job.end(), {ESC, 'D', tape.bytes, SYN});
 		job.insert(job.end(), line.begin(), line.end());
 	}
 
@@ -78,13 +95,12 @@ static Bytes rhino_job(const Image& dots, const Tape& tape, bool cuts) {
 
 // XTL: a stream of 01 xx commands, sent in frames.
 static vector<Bytes> xtl_job(const Image& dots, const Tape& tape) {
-	const unsigned char line_bytes = tape.bytes;
 	Bytes stream = {
 		0x01, 0x1e,                     // start of job
 		0x01, 0x08, 1, 0, 0, 0,         // job number
 		0x01, 0x03, 0x58, 0x02, 0, 0,   // feed 6.00 mm before printing
 		0x01, 0x04, 0x98, 0, 0, 0,
-		0x01, 0x0c, line_bytes, 0,      // bytes in a full line
+		0x01, 0x0c, tape.bytes, 0,      // bytes in a full line
 		0x01, 0x0b, 0,                  // line data starts at the first byte
 	};
 
@@ -92,13 +108,13 @@ static vector<Bytes> xtl_job(const Image& dots, const Tape& tape) {
 	// first position: the other way up from a Rhino.
 	const int bottom = tape.first + (tape.count - dots.height) / 2;
 	for(int x = 0; x < dots.width; x++) {
-		Bytes line(line_bytes, 0);
+		Bytes line(tape.bytes, 0);
 		for(int y = 0; y < dots.height; y++) {
 			const int d = bottom + dots.height - 1 - y;
 			if(dots.at(x, y))
 				line[d / 8] |= 0x80 >> (d % 8);
 		}
-		stream.insert(stream.end(), {0x01, 0x0a, line_bytes, 0x01, 0x01});
+		stream.insert(stream.end(), {0x01, 0x0a, tape.bytes, 0x01, 0x01});
 		stream.insert(stream.end(), line.begin(), line.end());
 	}
 	stream.insert(stream.end(), {0x01, 0x02, 0x01, 0x1f});   // end of label, end of job
@@ -110,22 +126,23 @@ static vector<Bytes> xtl_job(const Image& dots, const Tape& tape) {
 	vector<Bytes> pieces;
 	for(const auto slice : stream | views::chunk(4096)) {
 		const size_t length = slice.size() + 7;
-		pieces.push_back({0xc3, 0, 0, static_cast<unsigned char>(length >> 8), static_cast<unsigned char>(length), 0x60, 0x11});
+		Bytes header = {0xc3};
+		for(const int shift : {24, 16, 8, 0})
+			header.push_back(length >> shift & 0xff);
+		header.insert(header.end(), {0x60, 0x11});
+		pieces.push_back(header);
 		pieces.push_back(Bytes(slice.begin(), slice.end()));
 	}
 	return pieces;
 }
 
 vector<Bytes> print_job(const Image& dots, const string& model, const string& tape_name) {
-	const bool xtl = model == "xtl300";
-	if(!xtl && model != "rhino6000" && model != "rhino6000plus")
-		throw runtime_error(format("unknown model {}", model));
-
-	const Tape tape = find_tape(xtl ? xtl_tapes : rhino_tapes, tape_name);
+	const Printer printer = find(printers, model, "model");
+	const Tape tape = find(printer.tapes, tape_name, "tape");
 	if(dots.height > tape.count)
 		throw runtime_error(format("the picture is {} dots high and {} tape takes {}", dots.height, tape_name, tape.count));
 
-	if(xtl)
+	if(printer.xtl)
 		return xtl_job(dots, tape);
-	return {rhino_job(dots, tape, model == "rhino6000plus")};
+	return {rhino_job(dots, tape, printer.cuts)};
 }

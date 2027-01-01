@@ -1,81 +1,73 @@
 #include "cartridge.hpp"
 
-#include <cerrno>
+#include "file.hpp"
+
 #include <chrono>
-#include <cstring>
 #include <format>
 #include <stdexcept>
-#include <thread>
 #include <vector>
-
-#include <fcntl.h>
-#include <unistd.h>
 
 using namespace std;
 
 // See docs/PROTOCOL.md, "Which cartridge is loaded". NOT YET TRIED ON A
 // PRINTER.
 int xtl_cartridge(const string& device) {
-	const int fd = open(device.c_str(), O_RDWR | O_NONBLOCK);
-	if(fd < 0)
-		throw runtime_error(format("cannot open {}: {}", device, strerror(errno)));
+	const File printer(device);
 
 	// A request frame holding the command 01 47.
 	const vector<unsigned char> request = {0xc3, 0, 0, 0, 9, 0x60, 0x10, 0x01, 0x47};
+	write_all(printer.descriptor, request);
 
-	// The reply is a frame too: a 7-byte header, whose bytes 3 and 4 give the
-	// whole length, then two bytes, then a copy of the cartridge's chip. The
-	// reads do not block: they are tried again for up to two seconds.
-	vector<unsigned char> reply;
-	size_t length = 7;
-	if(write(fd, request.data(), request.size()) == static_cast<ssize_t>(request.size()))
-		for(int tries = 0; reply.size() < length && tries < 200; tries++) {
-			unsigned char buffer[512];
-			const ssize_t n = read(fd, buffer, sizeof(buffer));
-			if(n > 0)
-				reply.insert(reply.end(), buffer, buffer + n);
-			else
-				this_thread::sleep_for(chrono::milliseconds(10));
-			if(reply.size() >= 7)
-				length = reply[3] * 256 + reply[4];
-		}
-	close(fd);
-
-	if(reply.empty())
+	// The reply is a frame too: a 7-byte header, which holds the length of
+	// the whole frame as 32 bits, high byte first.
+	const auto deadline = chrono::steady_clock::now() + chrono::seconds(2);
+	const vector<unsigned char> header = read_by(printer.descriptor, 7, deadline);
+	if(header.empty())
 		throw runtime_error(format("no answer from {}", device));
-	if(reply.size() < 17 || reply[0] != 0xc3 || reply[8] != 0x47)
-		throw runtime_error("the printer answered, but not with a cartridge: is one loaded?");
+	if(header.size() < 7 || header[0] != 0xc3)
+		throw runtime_error(format("{} answered, but not as an XTL does", device));
+	size_t length = 0;
+	for(const int i : {1, 2, 3, 4})
+		length = length << 8 | header[i];
 
-	// The part number is bytes 1 to 7 of the chip, as digits.
+	// Then one byte, the command again, and a copy of the cartridge's chip.
+	// Bytes 1 to 7 of the chip are the part number, as digits.
+	const vector<unsigned char> answer = read_by(printer.descriptor, length < 7 ? 0 : length - 7, deadline);
+	if(answer.size() < 10 || answer[1] != 0x47)
+		throw runtime_error("the printer cannot read a cartridge: is one loaded?");
+
 	int part = 0;
-	for(int i = 10; i < 17; i++) {
-		if(reply[i] < '0' || reply[i] > '9')
+	for(int i = 3; i < 10; i++) {
+		if(answer[i] < '0' || answer[i] > '9')
 			throw runtime_error("the cartridge has no part number");
-		part = part * 10 + (reply[i] - '0');
+		part = part * 10 + (answer[i] - '0');
 	}
 	return part;
 }
 
-// DYMO ID's table of XTL cartridges, boiled down: the part numbers of each
-// material run in order of colour, then width. An empty name is a width that
-// needs an XTL 500.
+// DYMO ID's table of XTL cartridges, boiled down. Part numbers come in
+// blocks, one for each material. Within a block every colour comes in the
+// same widths, narrowest first, and the colours follow one another.
+struct Block {
+	int first, last;        // part numbers
+	int widths;             // how many widths each colour comes in
+	vector<string> tapes;   // the narrowest of those, which are the ones an
+	                        // XTL 300 takes, as print_job names them
+};
+
+static const vector<Block> blocks = {
+	{1868735, 1868740, 3, {"6", "9", "12"}},      // polyester: 6, 9, 12 mm
+	{1868741, 1868805, 5, {"12", "19", "24"}},    // vinyl: 12, 19, 24, 41, 54 mm
+	{1868806, 1868808, 3, {"12", "19", "24"}},    // nylon: 12, 19, 24 mm
+	{1868809, 1868812, 4, {"6hs", "12", "24"}},   // heat-shrink tube: 6, 12, 24, 54 mm
+};
+
 string xtl_tape(int part) {
-	const vector<string> poly = {"6", "9", "12"};
-	const vector<string> vinyl = {"12", "19", "24", "", ""};
-	const vector<string> nylon = {"12", "19", "24"};
-	const vector<string> heat_shrink = {"6hs", "12", "24", ""};
-
-	string tape;
-	if(part >= 1868735 && part <= 1868740)
-		tape = poly[(part - 1868735) % 3];
-	else if(part >= 1868741 && part <= 1868805)
-		tape = vinyl[(part - 1868741) % 5];
-	else if(part >= 1868806 && part <= 1868808)
-		tape = nylon[part - 1868806];
-	else if(part >= 1868809 && part <= 1868812)
-		tape = heat_shrink[part - 1868809];
-
-	if(tape.empty())
-		throw runtime_error(format("cartridge {} is not one this driver prints on", part));
-	return tape;
+	for(const Block& block : blocks)
+		if(part >= block.first && part <= block.last) {
+			const size_t width = (part - block.first) % block.widths;
+			if(width < block.tapes.size())
+				return block.tapes[width];
+		}
+	throw runtime_error(format("cartridge {} is not one this driver prints on", part));
 }

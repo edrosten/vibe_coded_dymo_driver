@@ -1,12 +1,15 @@
 // dymoprint: turn a picture into a print job for a DYMO Rhino 6000,
 // Rhino 6000+ or XTL 300 label printer. The job goes to standard output.
 #include "cartridge.hpp"
+#include "file.hpp"
 #include "picture.hpp"
 #include "printers.hpp"
 
 #include <cxxopts.hpp>
 
 #include <iostream>
+
+#include <unistd.h>
 
 using namespace std;
 
@@ -41,9 +44,7 @@ int main(int argc, char** argv) {
 
 		const Image dots = diffuse(read_pgm(args["picture"].as<string>()));
 		for(const Bytes& piece : print_job(dots, args["model"].as<string>(), args["tape"].as<string>()))
-			cout.write(reinterpret_cast<const char*>(piece.data()), piece.size()).flush();
-		if(!cout)
-			throw runtime_error("could not write the print job");
+			write_all(STDOUT_FILENO, piece);
 		return 0;
 	}
 	catch(const exception& e) {

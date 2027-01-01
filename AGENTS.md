@@ -43,7 +43,7 @@ another machine with no other context.
 | Driver binaries located | Yes, inside DYMO ID 1.6.180 (see "Where the protocol lives") |
 | Driver binaries decompiled | Yes (Ghidra for the native DLLs, ILSpy for the .NET libraries), into `third_party/decomp/` (gitignored). Recipe below |
 | Wire protocol | **Written up in `docs/PROTOCOL.md`** (2027-01-01), both families, each fact checked by a second reader. Not hardware-confirmed. Older note: Rhino 6000 family also known from public prior art. XTL: nothing public; DYMO's XTL plug-in uses `01 <opcode> ...` commands, not ESC sequences |
-| Driver code | `src/`, about 400 lines of C++23: PGM in, print job on standard output, plus reading back which cartridge an XTL holds. Rhino 6000, 6000+ and XTL 300 only. Cut down twice on 2027-01-01 from a much larger first version (tag `before-simplify`) |
+| Driver code | `src/`, about 450 lines of C++23: PGM in, print job on standard output, plus reading back which cartridge an XTL holds. Rhino 6000, 6000+ and XTL 300 only. Cut down twice on 2027-01-01 from a much larger first version (tag `before-simplify`) |
 | Tested on hardware | No. The printer has never been attached to the dev machine |
 
 ## Candidate printers
@@ -262,7 +262,10 @@ printer does not sense the width itself.
   something to read.
 - 2027-01-01: Third review, for simplicity and correctness, with the owner's
   style rules (see "Code map"). `print_job` now takes a picture and returns
-  bytes; no iterators, no stream parameters; too-high pictures refused. Reviewed
+  bytes; no iterators, no stream parameters; too-high pictures refused.
+- 2027-01-01: Fourth pass, "minimal but properly done": Makefile uses `-MMD`;
+  no casts; `File`, `write_all`, `read_by` in `src/file.*`; printers and
+  cartridges are data tables; `Image` is a class (it has an invariant). Reviewed
   by three independent readers and a fourth who tried to refute them: no
   wrong bytes; their simplifications (no intermediate column, tape table in
   bytes) applied. The kernel's usblp does start a read at open, so a stale
@@ -276,7 +279,8 @@ printer does not sense the width itself.
 | `src/picture.{hpp,cpp}` | `Image`, reading a PGM, grey to dots (gamma + JJN diffusion) |
 | `src/printers.{hpp,cpp}` | one function, `print_job`, picture in and bytes out: tape tables, laying the label on the tape, Rhino and XTL job encoding |
 | `src/cartridge.{hpp,cpp}` | XTL only: ask the printer for its cartridge's part number (`01 47`), and turn that into a tape name |
-| `Makefile` | `make`. Needs g++ 13 or newer for C++23, and cxxopts (`libcxxopts-dev`). On the first dev machine: `make CXX=g++-13 CPPFLAGS=-I<dir holding cxxopts.hpp>` |
+| `src/file.{hpp,cpp}` | POSIX files, unbuffered: a `File` that closes itself, `write_all`, `read_by` (read with a deadline, using `poll`) |
+| `Makefile` | `make`. Header dependencies come from the compiler (`-MMD -MP`). Needs g++ 13 or newer for C++23, and cxxopts (`libcxxopts-dev`). On the first dev machine: `make CXX=g++-13 CPPFLAGS=-I<dir holding cxxopts.hpp>` |
 | `docs/PROTOCOL.md` | the wire protocols, each fact tagged with its source |
 | `docs/analysis/` | the detailed reports behind it, one per DYMO binary, with function addresses. Update these, not a fresh decompile, when a fact needs rechecking |
 | `docs/TESTING.md` | what the owner should try on the real printer, in order |
@@ -303,6 +307,14 @@ The owner's style rules (2027-01-01), so they are not relearned:
   does. A Makefile is a simple thing, and linking a library is not
   "complexity".
 - C++23, split into sensible files.
+- "Minimal but with no stupid hacks. Minimal but properly done." Said of the
+  Makefile once it used `-MMD` and not `$(OBJECTS): $(wildcard src/*.hpp)`,
+  and then asked of the C++. No `reinterpret_cast` (the owner was appalled to
+  find two): bytes go out through `write()`, which takes any bytes, not
+  through iostreams. No code that is right only by accident (stdio buffer
+  sizes, int overflow, sentinel values such as an empty string for "none").
+  A file descriptor is owned by a class. Errors from system calls are
+  `std::system_error`.
 
 What was removed, and where to find it:
 
@@ -331,7 +343,8 @@ What the code does, and does not:
   replies"), so there is no Rhino readback. Its status byte (cassette
   present, error) and the 6000+'s battery bytes are not read.
 - A picture higher than the tape's printable band is refused, not clipped.
-- The job is a list of pieces, each written with its own write: one piece
+- The job is a list of pieces, each written with its own `write()` (checked
+  with strace): one piece
   for a Rhino; for an XTL each frame's header and contents separately,
   because DYMO's driver writes them separately. Whether that matters is
   unknown. It only survives a direct redirect to the device, not a pipe.

@@ -5,13 +5,16 @@
 #include <cmath>
 #include <format>
 #include <fstream>
+#include <iterator>
+#include <limits>
 #include <stdexcept>
+#include <utility>
 
 using namespace std;
 
 static int pgm_number(istream& in) {
 	while(in >> ws && in.peek() == '#')
-		in.ignore(1 << 30, '\n');
+		in.ignore(numeric_limits<streamsize>::max(), '\n');
 	int n = -1;
 	in >> n;
 	return n;
@@ -22,14 +25,20 @@ Image read_pgm(const string& path) {
 	string magic;
 	in >> magic;
 	const int width = pgm_number(in), height = pgm_number(in), maxval = pgm_number(in);
+	in.get();   // one character of white space ends the header
 	if(!in || magic != "P5" || width < 1 || height < 1 || maxval != 255)
 		throw runtime_error(format("cannot read {} as a raw 8-bit PGM file", path));
 
-	Image grey(width, height);
-	in.get();
-	in.read(reinterpret_cast<char*>(grey.data.data()), grey.data.size());
-	if(!in)
+	// The pixels are the rest of the file, row by row.
+	const string pixels = string(istreambuf_iterator<char>(in), {});
+	if(cmp_less(pixels.size() / width, height))
 		throw runtime_error(format("{} is cut short", path));
+
+	Image grey(width, height);
+	auto pixel = pixels.begin();
+	for(int y = 0; y < height; y++)
+		for(int x = 0; x < width; x++)
+			grey.at(x, y) = *pixel++;
 	return grey;
 }
 
@@ -51,15 +60,15 @@ Image diffuse(const Image& grey) {
 	for(int y = 0; y < grey.height; y++) {
 		for(int i = 0; i < grey.width; i++) {
 			const double pixel = pow(grey.at(i, y) / 255., 1 / 2.2) + errors[0][i];
-			const double actual = pixel > 0.5 ? 1 : 0;
-			const double error = pixel - actual;
+			const bool white = pixel > 0.5;
+			const double error = pixel - white;
 
 			for(int r = 0; r < 3; r++)
 				for(int c = -2; c <= 2; c++)
 					if(i + c >= 0 && i + c < grey.width)
 						errors[r][i + c] += error * diffusion_coefficients[r][c + 2] / diffusion_divisor;
 
-			dots.at(i, y) = actual != 1;
+			dots.at(i, y) = !white;
 		}
 
 		// Roll the buffer round.

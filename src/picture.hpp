@@ -4,14 +4,19 @@
 #include <string>
 #include <vector>
 
-// Used for grey pictures (255 is white) and for dots (1 prints a dot).
-struct Image {
-	int width, height;
-	std::vector<unsigned char> data;
+// A rectangle of pixels. Used for grey pictures (255 is white) and for dots
+// (1 prints a dot).
+class Image {
+public:
+	Image(int width, int height) : width(width), height(height), rows(height, std::vector<unsigned char>(width, 0)) {}
 
-	Image(int w, int h) : width(w), height(h), data(static_cast<size_t>(w) * h, 0) {}
-	unsigned char& at(int x, int y) { return data[static_cast<size_t>(y) * width + x]; }
-	unsigned char at(int x, int y) const { return data[static_cast<size_t>(y) * width + x]; }
+	unsigned char& at(int x, int y) { return rows[y][x]; }
+	unsigned char at(int x, int y) const { return rows[y][x]; }
+
+	const int width, height;
+
+private:
+	std::vector<std::vector<unsigned char>> rows;
 };
 
 // Raw 8-bit PGM (P5) only: "convert picture.png picture.pgm" makes one.
