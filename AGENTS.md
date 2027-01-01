@@ -42,8 +42,8 @@ another machine with no other context.
 | DYMO software downloaded | Yes: DYMO ID 1.6.180, DYMO ID 1.5.1, Rhino Connect 1.4.0.412 |
 | Driver binaries located | Yes, inside DYMO ID 1.6.180 (see "Where the protocol lives") |
 | Driver binaries decompiled | Yes (Ghidra for the native DLLs, ILSpy for the .NET libraries), into `third_party/decomp/` (gitignored). Recipe below |
-| Wire protocol | Being worked out from the decompiled code (2027-01-01). Rhino 6000 family also known from public prior art. XTL: nothing public; DYMO's XTL plug-in uses `01 <opcode> ...` commands, not ESC sequences |
-| Driver code | None yet |
+| Wire protocol | **Written up in `docs/PROTOCOL.md`** (2027-01-01), both families, each fact checked by a second reader. Not hardware-confirmed. Older note: Rhino 6000 family also known from public prior art. XTL: nothing public; DYMO's XTL plug-in uses `01 <opcode> ...` commands, not ESC sequences |
+| Driver code | `src/picture.hpp` (tested), `src/dymo.hpp` (encoders, status, print sequence; compiles, NO tests yet). No front end yet |
 | Tested on hardware | No. The printer has never been attached to the dev machine |
 
 ## Candidate printers
@@ -229,6 +229,38 @@ printer does not sense the width itself.
   (lead-in lines, trailer lines, an offset, dpi, head dots). `xtl300.dll` has no
   `1B` bytes at all and builds short commands starting `01`. Full analysis of
   each DLL, with an independent check of every claim, is in progress.
+
+- 2027-01-01: Protocol written up in `docs/PROTOCOL.md`. Key results: the
+  6000+ uses the 6000's driver and stream, plus `1B 70 30/31` (cut / chain
+  mark mode) and `1B 58` (8-byte status) before a job. XTL 300 is `0922:0024`,
+  XTL 500 `0922:0025`; XTL uses `C3 len32be 60 type` frames around `01 xx`
+  commands, and reports its cartridge by part number (`01 47`). Wrote
+  `src/dymo.hpp`. Session stopped here on a usage limit.
+
+## Where the work stopped (2027-01-01)
+
+Done: protocol doc, `src/picture.hpp` + `tests/test_picture.cpp`,
+`src/dymo.hpp` (compiles only), PAPPL 1.4.13 as submodule `vendor/pappl`
+(builds with `tools/fetch_deps.sh`), `Makefile` (names files that do not
+exist yet).
+
+Still to write, in order:
+1. `tests/test_dymo.cpp`: golden streams. Rhino: tape `{first 32, count 68}`,
+   lines all-on / blank / page x=0 / page x=67 must give, after 16 zeros and
+   `1B 43 00`: `1B 44 00 16x20 | 1B 42 04 1B 44 09 16 FFx8 0F | 1B 44 00 16 |
+   1B 42 0C 1B 44 01 16 08 | 1B 42 04 1B 44 01 16 01 | feeds 75, 26, 55`.
+   XTL: 99-dot line, job id 5, must give the 72-byte stream in the decomp
+   report `xtl_render.md` section V4.
+2. `src/dymoprint.cpp`: PNM in, `/dev/usb/lpN` or file out; `--status`,
+   `--test-pattern`, `--tape`, `--offset`, `--no-cut`. Needs a Port over a
+   file descriptor with poll() timeouts, and model detection from sysfs
+   (`idProduct`, `ieee1284_id`; on `0016` try `1B 56` to tell 6000+ from 6000).
+3. `src/dymodecode.cpp` (stream back to PBM), written from PROTOCOL.md alone
+   as an independent check, and a round-trip test.
+4. `src/dymo-printer-app.cpp` (PAPPL; design notes were in session scratch:
+   roll media, `BLACK_8|SGRAY_8` raster, localhost, port 8000), udev rule for
+   `0922:0016/0024/0025`, systemd user unit.
+5. `docs/TESTING.md`: hardware steps, starting with the test pattern.
 
 ## Rules for this repo
 
