@@ -31,8 +31,8 @@ another machine with no other context.
   1 3 5 3 1
   ```
 
-  The same file is the style reference: one C++17 source file, iostream, small
-  free functions, CUPS `STATE:`/`INFO:`/`DEBUG:` messages on stderr.
+  That driver is the reference for greyscale handling ONLY. It is not a
+  style guide (owner, 2027-01-01). Code is C++23, split into sensible files.
 
 ## Status
 
@@ -43,7 +43,7 @@ another machine with no other context.
 | Driver binaries located | Yes, inside DYMO ID 1.6.180 (see "Where the protocol lives") |
 | Driver binaries decompiled | Yes (Ghidra for the native DLLs, ILSpy for the .NET libraries), into `third_party/decomp/` (gitignored). Recipe below |
 | Wire protocol | **Written up in `docs/PROTOCOL.md`** (2027-01-01), both families, each fact checked by a second reader. Not hardware-confirmed. Older note: Rhino 6000 family also known from public prior art. XTL: nothing public; DYMO's XTL plug-in uses `01 <opcode> ...` commands, not ESC sequences |
-| Driver code | Written and tested against DYMO's worked examples and by an independent decoder: `src/dymo.hpp` (core), `src/dymoprint.cpp` (command line), `src/dymodecode.cpp` (stream back to pictures), `src/dymo-printer-app.cpp` (IPP, on PAPPL). See "Code map" |
+| Driver code | `src/`, about 450 lines of C++23: PGM in, bytes to `/dev/usb/lpN` out. Rhino 6000, 6000+ and XTL 300 only. Cut down on 2027-01-01 from a much larger first version (tag `before-simplify`) |
 | Tested on hardware | No. The printer has never been attached to the dev machine |
 
 ## Candidate printers
@@ -253,81 +253,61 @@ printer does not sense the width itself.
   `docs/analysis/`. Recipe turned into `tools/redo_analysis.sh` and checked
   by a from-scratch run.
 
+- 2027-01-01: Owner asked for aggressive simplification. Everything but
+  one small command-line tool removed; see "Code map".
+
 ## Code map
 
 | File | What it is |
 | --- | --- |
+| `src/dymoprint.cpp` | `main`: options, then picture to lines to device. `-s` status, `-p` test pattern |
+| `src/picture.{hpp,cpp}` | `Image`, reading a PGM, grey to dots (gamma + JJN diffusion) |
+| `src/printers.{hpp,cpp}` | models and tape tables, laying a label on the tape, the test pattern, Rhino and XTL job encoding |
+| `src/device.{hpp,cpp}` | `/dev/usb/lpN`: write, read with a timeout, XTL framing, status queries |
+| `Makefile` | `make`. Needs g++ 13 or newer for C++23 (`make CXX=g++-13` on the first dev machine) |
 | `docs/PROTOCOL.md` | the wire protocols, each fact tagged with its source |
 | `docs/analysis/` | the detailed reports behind it, one per DYMO binary, with function addresses. Update these, not a fresh decompile, when a fact needs rechecking |
 | `docs/TESTING.md` | what the owner should try on the real printer, in order |
-| `docs/IPP.md` | building, installing and using the IPP printer application |
-| `src/picture.hpp` | grey to dots (reference driver's gamma + JJN diffusion), rotation, PNM |
-| `src/dymo.hpp` | models, tape tables, Rhino and XTL encoders, status decoding, the print sequence, test pattern. Pure: I/O goes through a `Port` of two functions |
-| `src/usblp.hpp` | finding printers in sysfs, a `Port` on `/dev/usb/lpN` |
-| `src/dymoprint.cpp` | command-line tool: PNM in, device or file out; `--status`, `--test-pattern` |
-| `src/dymodecode.cpp` | job stream back to PBM plus a command trace. Written from PROTOCOL.md alone as an independent check |
-| `src/dymo-printer-app.cpp` | PAPPL printer application (IPP Everywhere). `make app` |
-| `tests/test_picture.cpp`, `tests/test_dymo.cpp` | unit tests; the latter pins DYMO's worked examples byte for byte |
-| `tests/roundtrip.sh` | dymoprint to dymodecode for every model and tape, pixel-exact |
-| `udev/`, `systemd/` | device permissions; user service for the printer application |
+| `tools/` | `redo_analysis.sh` and its helpers: recreate the decompiled DYMO code |
 
-Build: `make`, `make check`, `make app` (needs `git submodule update --init`
-and either the dev packages or `tools/fetch_deps.sh`).
+**Keep it this small until it has printed on real hardware.** The owner's
+instruction (2027-01-01): simplify, apply YAGNI aggressively, nothing gets
+built on top of an unverified protocol. The first version had an IPP printer
+application on PAPPL, a stream decoder, unit tests, printer discovery, status
+interpretation, multi-label jobs, Rhino 6500 and XTL 500 support and a
+hand-written argument parser. All of it was removed. It is at git tag
+`before-simplify` if a piece is wanted back once the protocol is confirmed.
 
-Design decisions worth knowing:
+What the code does, and does not:
 
-- A "page" in `dymo.hpp` is in the printer's orientation (row = one line
-  across the tape). A label as read is turned with `label_to_page`.
-- Tape bands (`Tape::first`, `count`) are what DYMO ID effectively does, not
-  the older driver's named sizes; derivation in PROTOCOL.md. They are the
-  least certain numbers in the project. `--test-pattern` exists to check them.
-- Rhino 6000+ with cutting: `1B 70 30` once, then one job per label with a
-  2 s gap, because nothing in the stream marks a job's end. Unproven.
-- Only the conditions DYMO's own monitor blocks on stop a job; `--force`
-  skips even those.
-- PAPPL 1.4.13 has a bug that makes the server deaf for up to 30 s after
-  each connection; the Makefile patches the build copy (see `PAPPL_FIX`).
-- XTL pre-sized (die-cut) cartridges are recognised and refused; only
-  continuous tape and tube are supported.
+- One picture per run, one label. No chain marks, no multi-label jobs.
+- Lines are always sent full width. DYMO's driver trims blank bytes off each
+  end of a line (`1B 42 n` on a Rhino, `01 0B n` on an XTL); this sends tab 0.
+- Nothing is read from the printer before printing. DYMO's driver checks
+  status first; public projects print on a Rhino 6000 with a plain write.
+  `-s` asks for status separately and prints the raw bytes.
+- A Rhino 6000+ job starts with `1B 70 30` (cut when the job ends), after
+  the 16 zero bytes. That is the only difference from the 6000.
+- Tape bands (`Tape::first`, `count`) are what DYMO ID effectively does;
+  derivation in PROTOCOL.md. They are the least certain numbers in the
+  project. `-p` exists to check them.
+- No tests. The old version's decoder was used once to confirm that this
+  one puts the same dots in the same places as the old one did (identical
+  for every Rhino case; XTL differs only in sending leading blank lines as
+  lines, not as extra feed).
 
 ## Next steps (as of 2027-01-01)
 
-Everything that can be done without the printer is done. The software side
-is blocked on hardware.
-
-1. On the machine with the printer: clone with `--recurse-submodules`,
-   `make && make check`, install `udev/70-dymo-label.rules` (or run as root
-   for a first try).
-2. Owner works through `docs/TESTING.md` in order and reports what each step
-   printed or said. The command-line tool first; the IPP application last.
-3. Fix whatever that shows. In rough order of how likely each is to be wrong:
-   - tape bands (which dots land on the tape) and which way up the picture
-     comes out: step 3's ruler pattern is there to measure this;
-   - Rhino 6000+ cutting: nothing in the stream marks a job's end, so the
-     driver leaves a 2 s gap between labels (`Options::job_gap_ms`). A guess;
-   - telling a 6000 from a 6000+ (same USB id; the driver asks `1B 56`);
-   - which status bits really mean "stop": only DYMO's own blocking
-     conditions stop a job at present, and `--force` skips those;
-   - XTL only: meaning of several opcodes and the lead-in distance.
-4. Record in `docs/PROTOCOL.md` what the hardware showed: USB id, 1284 id
-   string, real status bytes, and mark the confirmed facts as confirmed.
-   Update the Status table at the top of this file.
-5. IPP application over real USB. It has only been run against files and a
-   fake device. The build patches PAPPL's USB read timeout
-   (`PAPPL_USB_FIX` in the Makefile), and that patch has never met a real
-   device. Then `systemd/dymo-printer-app.service` and a CUPS queue.
-
-Known loose ends, none blocking:
-
-- `rhino_wake` followed by a job's preamble sends 32 zero bytes, not 16.
-  Thought harmless.
-- A wholly blank first XTL label sends its lines before `01 0C`.
-- Read errors on the device are treated as silence (except unplugging).
-- `out_of_tape` and `cutter_jam` are reported but do not stop a job.
-
-Possible later work: XTL pre-sized (die-cut) labels, XTL 500 wide tapes on
-hardware, reporting the two PAPPL bugs upstream, DYMO ID 1.5.1 (not
-unpacked; nothing suggests it holds anything new).
+1. On the machine with the printer: clone, `make` (g++ 13 or newer).
+2. Owner works through `docs/TESTING.md` and reports what each step did.
+3. Fix whatever that shows. Most likely to be wrong, in order: tape bands
+   and which way up the picture is; whether a 6000+ cuts by itself; XTL
+   opcode meanings and the lead-in distance.
+4. Record in `docs/PROTOCOL.md` what the hardware showed (USB id, 1284 id
+   string, real status bytes) and mark confirmed facts as confirmed. Update
+   the Status table at the top of this file.
+5. Only then, and only what is asked for: exposing it as a printer (IPP was
+   the owner's preference), more models, cartridge readback.
 
 ## Rules for this repo
 
@@ -349,8 +329,7 @@ These are outside the repo and have to be recreated elsewhere.
 - Linux Mint 21.1 (Ubuntu 22.04 base), x86_64, CUPS 2.4.1, Java 21, no root.
 - Unpacking tools and dev headers were obtained without root using
   `apt-get download <pkg>` then `dpkg -x <deb> <prefix>`: `innoextract`,
-  `msitools` (+ `libmsi0`, `libgcab-1.0-0`), `libcups2-dev`, `libcupsimage2-dev`,
-  `libusb-1.0-0-dev`, `libpappl-dev` and `libpappl1` (1.0.3 on this release).
+  `msitools` (+ `libmsi0`, `libgcab-1.0-0`).
   Run the tools with `LD_LIBRARY_PATH=<prefix>/usr/lib/x86_64-linux-gnu`.
 - Python venv (the system Python has no `ensurepip`, so it was made from a pyenv
   3.13) with `capstone pefile dnfile pyusb olefile` for disassembly and PE/.NET

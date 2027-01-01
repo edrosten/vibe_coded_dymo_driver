@@ -221,8 +221,8 @@ The driver's own tables, without the registry corrections, put the default
 subtracts a few padding dots from the shift (2, 6, 4 for 6, 9, 12 mm), which
 looks like a leftover from another alignment mode.
 
-For the 6500, which DYMO ID does not drive, this project uses that model's
-table without the subtraction: 6 mm 41..78, 9 mm 39..88, 12 mm 32..99,
+For the 6500, which DYMO ID does not drive (and the driver does not cover),
+that model's table without the subtraction gives: 6 mm 41..78, 9 mm 39..88, 12 mm 32..99,
 19 mm 2..113, 24 mm 0..127 [inferred].
 
 Chain mark ticks, three dots each, start at dots 46 and 79 (6 mm), 39 and 84
@@ -328,8 +328,8 @@ Bytes 1 to 7 of those 128 are the cartridge's DYMO part number as seven ASCII
 digits, for example `1868810` [code: `0x180011fb0`]. The other 121 bytes are
 [unknown]. DYMO ID looks the part number up in a table of its own to get the
 width and the kind of material (tape, heat-shrink tube, pre-sized labels); the
-printer does not report a width as such. Our copy of that table is in
-`src/dymo.hpp`.
+printer does not report a width as such. The driver does not
+carry that table: `dymoprint -s` prints the part number and no more.
 
 ### Other commands on the same pipe
 
@@ -444,7 +444,7 @@ tube DYMO ID's leader is 13.0 mm, but the driver still sends 600; where the
 other 7 mm comes from is [unknown].
 
 The `01 03` value is sent as 16 bits, so it cannot say more than 655 mm.
-This driver sends any blank lines beyond that as lines.
+This driver always sends 6.00 mm and sends leading blank lines as lines.
 
 ---
 
