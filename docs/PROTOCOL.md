@@ -8,8 +8,12 @@ statement says where it comes from:
 
 - **[code]** read out of DYMO's Windows software (DYMO ID 1.6.180) by static
   analysis. The binary and function are named so it can be rechecked. Each of
-  these was derived by one reader and then re-derived by a second, independent
-  one from the other CPU architecture's build of the same file.
+  these was derived by one reader and then checked by a second, independent
+  one: for the driver DLLs from the other CPU architecture's build, for the
+  .NET libraries from the raw CIL, and for data files by reading them again.
+  The one exception is the XTL application library
+  (`XTLCommunicationLibrary.dll`: status field names, cartridge query, print
+  control, HID), which has had a single reader so far.
 - **[public]** reported by someone else who tested on hardware (original
   Rhino 6000 only). Sources are listed at the end.
 - **[inferred]** our interpretation. The bytes are known; the meaning is a guess.
@@ -39,11 +43,11 @@ that same pair of pipes, not a side channel [code: `RhinoComLibrary.dll`,
 | XTL 500 | `0922:0025` [code: same table] | expected as the 300 |
 
 The Rhino 6000+ has no driver of its own. DYMO ID drives it through the
-"RHINO 6000" Windows driver, and that driver is only bound to the hardware id
-`USBPRINT\DYMORhino_600040BE`, so a 6000+ must identify itself exactly as an
-original 6000 does [code: `Rhino.inf`; `DYMO.Rhino.Common`, `Rhino6000Printer`
-maps driver name "RHINO 6000" to model name "RHINO 6000+"]. Expect `lsusb` and
-the IEEE-1284 id to be the same for both.
+"RHINO 6000" Windows driver, whose INF lists only the hardware id
+`USBPRINT\DYMORhino_600040BE` [code: `Rhino.inf`; `DYMO.Rhino.Common`,
+`Rhino6000Printer` maps driver name "RHINO 6000" to model name "RHINO 6000+"].
+So a 6000+ presumably identifies itself exactly as an original 6000 does
+[inferred]: expect `lsusb` and the IEEE-1284 id to be the same for both.
 
 ---
 
@@ -72,7 +76,7 @@ the IEEE-1284 id to be the same for both.
 | `1B 44 n` | bytes per line | each following `16` is followed by `n` data bytes. With `n` = 0 every bare `16` feeds one blank line | [code: `rhino6000.dll` `0x700021a6`, `0x70003193`] [public] |
 | `16` + n bytes | line | print one line and advance one dot row (1/180 inch) | [code] [public] |
 | `1B 45` | cut | sent only by the 6500 build. Has no effect on an original 6000 [public] | [code: `rhino6000.dll` `0x70001980`, `0x70001d0d`; flag at `0x7000158c`] |
-| `1B 70 m` | cutter mode | `m` = `30` cut at end of job, `31` chain marks (no cut). 6000+ only [inferred]. No reply | [code: `RhinoComLibrary.dll`, `CCommHelper::SetCutterMode`] |
+| `1B 70 m` | cutter mode | `m` = `30` "auto cut", `31` "chain marks" [code]; auto cut is taken to mean a cut when the job ends [inferred]. `32` is sent for an unset mode, meaning [unknown]. 6000+ only [inferred]. No reply | [code: `RhinoComLibrary.dll`, `CCommHelper::SetCutterMode`] |
 | `1B 58` | extended status | printer replies with 8 bytes, see below. 6000+ only [inferred] | [code: `RhinoComLibrary.dll`, `CCommHelper::GetStatusEx`] |
 | `1B 56` | version | printer replies with a length byte `n` then `n` bytes of text | [code: `RhinoComLibrary.dll`, `CCommHelper::GetVersion`] |
 | `1B 4C`, `1B 55` | lock, unlock | printer replies with 1 byte, `01` = success. Used by DYMO's file-transfer code, not for printing | [code: `RhinoComLibrary.dll`, `CUsb::LockDevice`] |
@@ -100,7 +104,9 @@ driver without checking.
 | `0x04` | must be clear | "There was an error when printing." |
 | `0x10` | must be clear | "There is a label blocking the tape exit slot." |
 
-An idle original 6000 answers `40` [public]. The other five bits are
+An idle original 6000 answers `40` [public]. One was also seen to answer
+`40` with no cassette in, and `C2` once just after the tape ran out [public],
+so on that model `0x40` may not tell whether a cassette is present. The other five bits are
 [unknown]. The monitor contains texts for "tape size does not match" and
 "printer is being used stand-alone" but no code that shows them, so **the
 Windows driver never reads the tape width from the printer**. A missing reply
@@ -133,7 +139,8 @@ inserts status polls. On the wire, in order [code]:
 00 x16                          preamble
 1B 41   -> read 1 byte          status (again before each later spooler buffer
                                 that starts on a command boundary)
-1B 43 00                        tape colour
+1B 43 00                        tape colour (its place in the stream is from a
+                                public capture; not visible in DYMO's code)
 1B 44 00, 16 x20                leader: 20 blank lines
 
 for each line of the picture:
@@ -201,7 +208,7 @@ the printable band of each tape:
 | 9 mm | 50 | 36..85 | tape physically covers about dots 30..91; a picture at 36..85 printed whole, one at 44..93 was clipped |
 | 12 mm | 68 | 27..94 | none |
 | 19 mm | 112 | 7..118 | 126 usable dots, 2..127 |
-| 24 mm | 128 | 0..127 | none |
+| 24 mm | 128 | 0..126 (the +1 correction pushes one row off the head) | none |
 
 "Inferred" because it depends on two things not visible in the driver: that
 DYMO ID draws a bitmap exactly as tall as the printable band at the page
@@ -211,7 +218,19 @@ the offsets as starting values to be checked with a test print.**
 
 The driver's own tables, without the registry corrections, put the default
 ("centred") picture at 6 mm 46..83, 9 mm 44..93, 12 mm 32..99, 19 mm 0..111,
-24 mm 0..127 on the 6000, and a few dots differently on the 6500 [code].
+24 mm 0..127 on the 6000 [code]. In that default alignment the driver
+subtracts a few padding dots from the shift (2, 6, 4 for 6, 9, 12 mm), which
+looks like a leftover from another alignment mode.
+
+For the 6500, which DYMO ID does not drive, this project uses that model's
+table without the subtraction: 6 mm 41..78, 9 mm 39..88, 12 mm 32..99,
+19 mm 2..113, 24 mm 0..127 [inferred].
+
+Chain mark ticks, three dots each, start at dots 46 and 79 (6 mm), 39 and 84
+(9 mm), 32 and 93 (12 mm), 16 and 109 (19 mm), 1 and 125 (24 mm) [code].
+
+Every request to the printer (`1B 41`, `1B 58`, `1B 70`) is made between
+jobs, never inside one [code: both sides hold a lock for the whole job].
 
 ---
 
@@ -247,7 +266,7 @@ C3  L3 L2 L1 L0  60  type  payload...
 | --- | --- | --- |
 | `10` | `01 80` | status request |
 | `11` | any slice of the print stream | print data |
-| `01` | `01 61 04 j0 j1 j2 j3` | cancel the job with that id (little-endian, the same id the stream carried in `01 08`) |
+| `01` | `01 61 04 j0 j1 j2 j3` | cancel the job with that id, little-endian [code]; presumably the id the stream carried in `01 08` [inferred] |
 
 DYMO sends the header and the payload as two separate writes. Whether the
 printer minds them arriving in one USB transfer is [unknown]. The print stream
@@ -295,8 +314,10 @@ error, or the door is open (asking again every 100 ms), and while printing is
 printing = 7. No reply within 2 s counts as "go ahead". It reads nothing
 afterwards and sends nothing at the end of a normal job.
 
-Whether the printer answers a status request in the middle of a job is
-[unknown]; DYMO's software never asks then.
+DYMO's monitor asks every 500 ms while the printer reports printing, so a
+busy printer is expected to answer between jobs. Whether it answers a
+request sent in the middle of one job's data is [unknown]; DYMO never does
+that.
 
 ### Which cartridge is loaded
 
@@ -323,11 +344,12 @@ File transfer, firmware update and reboot also exist (frame types `04` and
 
 ### The HID interface
 
-The printer pushes an 8-byte input report when its status changes: report id
-`01`, then d0 d1 d2 d3 d5 d6 d7 of the status above (d4 is left out). A report
-whose sixth byte is `F0` means "job finished" [inferred]
-[code: `XTLCommunicationLibrary.dll` `0x1800096c0`]. A driver does not need
-this interface.
+The printer pushes a report when its status changes: seven data bytes,
+d0 d1 d2 d3 d5 d6 d7 of the status above (d4 is left out). Windows hands them
+over after one report-id byte, which DYMO's code expects to be `01` but never
+checks [inferred]. A report whose fifth data byte is `F0` means "job
+finished" [inferred] [code: `XTLCommunicationLibrary.dll` `0x1800096c0`]. A
+driver does not need this interface.
 
 ### Print stream
 
@@ -384,8 +406,8 @@ all of it carried in `C3 ... 60 11` frames, after one status request.
 
 What DYMO ID does on an XTL 300 [code: `DYMO.DLS.Runtime` `DZPrintTicket`,
 `virtualpapers.xml`; `DYMO.Printing.Windows` `Xtl300Printer`]: it asks for a
-custom page as wide as the whole tape (so lines are the tape width, limited to
-the 256-dot head), draws a picture as tall as the tape's printable width, and
+custom page as wide as the whole tape (so lines should be the tape width,
+limited to the 256-dot head; that depends on Windows and is [inferred]), draws a picture as tall as the tape's printable width, and
 shifts the picture so that its centre is N/2 dots from the top of the line,
 where N is a per-tape constant.
 
@@ -401,13 +423,29 @@ where N is a per-tape constant.
 | 24 mm heat shrink | 256 (32) | 241 | 256 | 8..248 |
 
 The last column is our arithmetic [inferred], counting pixel 0 as bit 7 of
-the first byte. The XTL 500 uses slightly different N (68, 98, 138, 220, 276,
-and 477 and 631 for its 41 and 54 mm tapes) and a 672-dot head.
+the first byte.
 
-DYMO ID's page for continuous tape has a 6.0 mm leader and a 1.55 mm trailer
-(13.0 mm leader for heat-shrink tube). Those match the `01 03` value of 600
-and the `01 04` value of 152, so `01 04` is probably the trailing margin
-[inferred].
+The same for an XTL 500, whose head is 672 dots:
+
+| Tape | Line, dots | Picture height | N | Picture occupies line pixels |
+| --- | --- | --- | --- | --- |
+| 6 mm | 71 | 56 | 68 | 9..64 |
+| 9 mm | 104 | 91 | 98 | 10..100 |
+| 12 mm | 142 | 99 | 138 | 24..122 |
+| 19 mm | 224 | 182 | 220 | 23..204 |
+| 24 mm | 284 | 241 | 276 | 26..266 |
+| 41 mm | 484 | 443 | 477 | 24..466 |
+| 54 mm | 632 | 593 | 631 | 20..612 |
+| 6 / 12 / 24 / 54 mm heat shrink | 71 / 142 / 284 / 632 | 45 / 99 / 241 / 586 | as tape | 15..59, 24..122, 26..266, 24..609 |
+
+DYMO ID's page for continuous tape has a 6.0 mm leader, which matches the
+`01 03` value of 600. Its trailer is 1.55 mm, close to the `01 04` value of
+152, so `01 04` is probably the trailing margin [inferred]. For heat-shrink
+tube DYMO ID's leader is 13.0 mm, but the driver still sends 600; where the
+other 7 mm comes from is [unknown].
+
+The `01 03` value is sent as 16 bits, so it cannot say more than 655 mm.
+This driver sends any blank lines beyond that as lines.
 
 ---
 
