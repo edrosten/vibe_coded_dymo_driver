@@ -43,7 +43,7 @@ another machine with no other context.
 | Driver binaries located | Yes, inside DYMO ID 1.6.180 (see "Where the protocol lives") |
 | Driver binaries decompiled | Yes (Ghidra for the native DLLs, ILSpy for the .NET libraries), into `third_party/decomp/` (gitignored). Recipe below |
 | Wire protocol | **Written up in `docs/PROTOCOL.md`** (2027-01-01), both families, each fact checked by a second reader. Not hardware-confirmed. Older note: Rhino 6000 family also known from public prior art. XTL: nothing public; DYMO's XTL plug-in uses `01 <opcode> ...` commands, not ESC sequences |
-| Driver code | `src/`, about 270 lines of C++23: PGM in, print job on standard output. Rhino 6000, 6000+ and XTL 300 only. Cut down twice on 2027-01-01 from a much larger first version (tag `before-simplify`) |
+| Driver code | `src/`, about 400 lines of C++23: PGM in, print job on standard output, plus reading back which cartridge an XTL holds. Rhino 6000, 6000+ and XTL 300 only. Cut down twice on 2027-01-01 from a much larger first version (tag `before-simplify`) |
 | Tested on hardware | No. The printer has never been attached to the dev machine |
 
 ## Candidate printers
@@ -257,7 +257,16 @@ printer does not sense the width itself.
   one small command-line tool removed; see "Code map".
 - 2027-01-01: Owner asked for a review of why it was still overcomplicated.
   Halved again: job to standard output, no device code, no status, no test
-  pattern, cxxopts for options.
+  pattern, cxxopts for options. XTL cartridge readback then put back as `-c`
+  after the owner pointed out that readback is wanted where there is
+  something to read.
+- 2027-01-01: Third review, for simplicity and correctness, with the owner's
+  style rules (see "Code map"). `print_job` now takes a picture and returns
+  bytes; no iterators, no stream parameters; too-high pictures refused. Reviewed
+  by three independent readers and a fourth who tried to refute them: no
+  wrong bytes; their simplifications (no intermediate column, tape table in
+  bytes) applied. The kernel's usblp does start a read at open, so a stale
+  comment saying otherwise was removed.
 
 ## Code map
 
@@ -265,21 +274,35 @@ printer does not sense the width itself.
 | --- | --- |
 | `src/dymoprint.cpp` | `main`: options (cxxopts), then picture to job on standard output |
 | `src/picture.{hpp,cpp}` | `Image`, reading a PGM, grey to dots (gamma + JJN diffusion) |
-| `src/printers.{hpp,cpp}` | one function, `print_label`: tape tables, laying the label on the tape, Rhino and XTL job encoding |
+| `src/printers.{hpp,cpp}` | one function, `print_job`, picture in and bytes out: tape tables, laying the label on the tape, Rhino and XTL job encoding |
+| `src/cartridge.{hpp,cpp}` | XTL only: ask the printer for its cartridge's part number (`01 47`), and turn that into a tape name |
 | `Makefile` | `make`. Needs g++ 13 or newer for C++23, and cxxopts (`libcxxopts-dev`). On the first dev machine: `make CXX=g++-13 CPPFLAGS=-I<dir holding cxxopts.hpp>` |
 | `docs/PROTOCOL.md` | the wire protocols, each fact tagged with its source |
 | `docs/analysis/` | the detailed reports behind it, one per DYMO binary, with function addresses. Update these, not a fresh decompile, when a fact needs rechecking |
 | `docs/TESTING.md` | what the owner should try on the real printer, in order |
 | `tools/` | `redo_analysis.sh` and its helpers: recreate the decompiled DYMO code |
 
-Use it as `./dymoprint -t 12 label.pgm > /dev/usb/lp0`.
+Use it as `./dymoprint -t 12 label.pgm > /dev/usb/lp0`. On an XTL,
+`./dymoprint -c /dev/usb/lp0` prints the name of the loaded tape for `-t`.
 
 **Keep it this small until it has printed on real hardware.** The owner's
 instruction (2027-01-01, three times): simplify, apply YAGNI aggressively,
-nothing gets built on top of an unverified protocol. Two things the owner
-said about taste, so they are not repeated: use ordinary libraries (cxxopts
-for options) and do not hand-roll what one does; a Makefile is a simple
-thing, and linking a library is not "complexity".
+nothing gets built on top of an unverified protocol.
+
+The owner's style rules (2027-01-01), so they are not relearned:
+
+- Do not strip necessary functionality (readback where the printer has
+  something to say is necessary). Do not mix temporary aids into the driver:
+  a test pattern is only wanted until the bands are calibrated, so it is not
+  a driver feature.
+- Simple style. Values are better than pointers: functions take values and
+  return values; no iterators kept as handles, no out-parameters.
+- Classes are only for keeping invariants. Otherwise plain structs and free
+  functions.
+- Use ordinary libraries (cxxopts for options); do not hand-roll what one
+  does. A Makefile is a simple thing, and linking a library is not
+  "complexity".
+- C++23, split into sensible files.
 
 What was removed, and where to find it:
 
@@ -287,7 +310,8 @@ What was removed, and where to find it:
   unit tests, printer discovery, status interpretation, multi-label jobs,
   Rhino 6500 and XTL 500, a hand-written argument parser.
 - Commit `6288e6b` (the first cut-down): a `Device` class that opened
-  `/dev/usb/lpN` itself, `-s` (status requests, raw reply bytes), `-p` (a
+  `/dev/usb/lpN` itself, `-s` (status requests, raw reply bytes; the XTL cartridge part of it came
+  back as `-c`), `-p` (a
   numbered ruler across the print head, for checking tape bands), separate
   `Printer` and `Tape` tables with a lookup template. Removed in the second
   review because none of it is "pixels in, bytes out": the shell can open
@@ -297,22 +321,36 @@ What was removed, and where to find it:
 What the code does, and does not:
 
 - One picture per run, one label. No chain marks, no multi-label jobs.
-- The job goes to standard output. Nothing is read from the printer. DYMO's
-  driver checks status first; public projects print on a Rhino 6000 with a
-  plain write.
+- The job goes to standard output. Nothing is read from the printer before
+  printing. DYMO's driver checks status first; public projects print on a
+  Rhino 6000 with a plain write.
+- Readback: the owner's rule (2027-01-01) is that readback is wanted
+  wherever the printer has something to say about what is loaded. An XTL
+  does (the cartridge's part number), so `-c` exists. A Rhino does not: no
+  width or tape type in either status reply (PROTOCOL.md, "Status
+  replies"), so there is no Rhino readback. Its status byte (cassette
+  present, error) and the 6000+'s battery bytes are not read.
+- A picture higher than the tape's printable band is refused, not clipped.
+- The job is a list of pieces, each written with its own write: one piece
+  for a Rhino; for an XTL each frame's header and contents separately,
+  because DYMO's driver writes them separately. Whether that matters is
+  unknown. It only survives a direct redirect to the device, not a pipe.
 - Every line is sent full width, blank ones included. DYMO's driver trims
   blank bytes off each end of a line (`1B 42 n` on a Rhino, `01 0B n` on an
   XTL) and sends blank lines as feeds.
 - A Rhino 6000+ job starts with `1B 70 30` (cut when the job ends), after
   the 16 zero bytes. That is the only difference from the 6000.
-- XTL frames: header and contents are flushed separately, because DYMO's
-  driver writes them separately. Whether that matters is unknown.
 - Tape bands (`Tape::first`, `count`) are what DYMO ID effectively does;
   derivation in PROTOCOL.md. They are the least certain numbers in the
   project.
 - No tests. The second cut-down was checked against the first with the old
-  decoder: 192 cases (3 models, every tape, 12 pictures each) decode to the
-  same image, leader, trailer and cutter mode.
+  decoder, and again after the value-style rewrite: about 270 cases (3 models,
+  every tape, 20 pictures each, less those too high for the tape) decode to
+  the same image, leader, trailer and cutter mode. The cartridge readback
+  was run against a fake printer on a pty.
+- To check the bands on hardware, print a picture with a one-dot frame
+  (`docs/TESTING.md`): a missing side of the frame or an uneven margin shows
+  what to change. No test pattern code.
 
 ## Next steps (as of 2027-01-01)
 

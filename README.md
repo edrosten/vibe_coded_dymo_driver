@@ -23,4 +23,12 @@ The picture is a raw 8-bit PGM drawn as the label is read: the left edge
 comes out first and the height runs across the tape. Greys are dithered.
 `./dymoprint -h` lists the options.
 
+An XTL can say which cartridge it holds (a Rhino cannot):
+
+```bash
+./dymoprint -c /dev/usb/lp0
+```
+
+prints the name to give `-t`.
+
 [AGENTS.md](AGENTS.md) is the project's notebook.

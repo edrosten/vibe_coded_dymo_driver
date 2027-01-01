@@ -7,13 +7,19 @@
 
 #include "picture.hpp"
 
-#include <iosfwd>
 #include <string>
+#include <vector>
 
-// Write the print job for one label. `dots` is the label as read: its left
-// edge is printed first and its height runs across the tape, where it is
-// centred on the printable part. Whatever does not fit is dropped.
+using Bytes = std::vector<unsigned char>;
+
+// The bytes that print one label, as pieces to be written to the printer one
+// after another, each with its own write.
 //
+// dots: the label as read. Its left edge is printed first and its height
+//       runs across the tape, where it is centred on the printable part.
 // model: rhino6000, rhino6000plus or xtl300.
 // tape: width in mm, 6 9 12 19 or 24; or 6hs, heat-shrink tube on an XTL.
-void print_label(std::ostream& out, const Image& dots, const std::string& model, const std::string& tape);
+//
+// Throws if the model or tape is unknown or the label is too high for the
+// tape.
+std::vector<Bytes> print_job(const Image& dots, const std::string& model, const std::string& tape);

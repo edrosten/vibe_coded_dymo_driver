@@ -189,6 +189,10 @@ labels as pages of one job [code: `DYMO.Rhino.Services`,
 end of a job, so what makes the 6000+ cut is [unknown]; most likely it cuts
 when it has printed everything it was sent and goes idle [inferred].
 
+This driver sends `1B 70 30` as part of the job: after the 16 zero bytes, so
+that a line left half sent cannot swallow it, and before anything else. DYMO
+sends it on its own before the job, which then starts with the 16 zero bytes.
+
 ### Where each tape sits on the head
 
 The plug-in shifts each line so that the picture lands on the tape. The shift
@@ -328,8 +332,9 @@ Bytes 1 to 7 of those 128 are the cartridge's DYMO part number as seven ASCII
 digits, for example `1868810` [code: `0x180011fb0`]. The other 121 bytes are
 [unknown]. DYMO ID looks the part number up in a table of its own to get the
 width and the kind of material (tape, heat-shrink tube, pre-sized labels); the
-printer does not report a width as such. The driver does not
-carry that table, and does not ask the printer anything.
+printer does not report a width as such. `dymoprint -c`
+asks this and turns the part number into a tape width, with that table boiled
+down to arithmetic (`src/cartridge.cpp`).
 
 ### Other commands on the same pipe
 
