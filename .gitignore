@@ -1,6 +1,4 @@
-# Proprietary DYMO installers and everything unpacked from them: never commit
 /third_party/
-
-# Build output
 /build/
+/deps/
 *.o

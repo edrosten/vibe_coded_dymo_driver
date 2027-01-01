@@ -1,0 +1,3 @@
+[submodule "vendor/pappl"]
+	path = vendor/pappl
+	url = https://github.com/michaelrsweet/pappl
