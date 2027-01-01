@@ -38,18 +38,140 @@ another machine with no other context.
 
 | Area | State |
 | --- | --- |
-| Printer model | Not identified yet |
-| DYMO software downloaded | No |
-| Wire protocol | Nothing reverse engineered yet |
+| Printer model | Not pinned down. All candidates are covered by one DYMO package (see below) |
+| DYMO software downloaded | Yes: DYMO ID 1.6.180, DYMO ID 1.5.1, Rhino Connect 1.4.0.412 |
+| Driver binaries located | Yes, inside DYMO ID 1.6.180 (see "Where the protocol lives") |
+| Wire protocol | Rhino 6000 family: known from public prior art, not yet checked against DYMO's binaries. XTL: unknown, nothing public |
 | Driver code | None yet |
 | Tested on hardware | No. The printer has never been attached to the dev machine |
 
+## Candidate printers
+
+All of these are USB printer-class devices on Windows (`USBPRINT\...` hardware
+ids), so on Linux the `usblp` module should bind them and create
+`/dev/usb/lpN`. That matches the owner's "something appears in /dev".
+
+| Model | Tape | Windows hardware id (from DYMO's INF) | Host software | Notes |
+| --- | --- | --- | --- | --- |
+| Rhino 6000 (legacy) | IND, 6-24 mm | `USBPRINT\DYMORhino_600040BE` | Rhino Connect, DYMO ID | USB `0922:0016` per two independent public projects |
+| Rhino 6500 | IND | `USBPRINT\DYMORhino_650041AE` | Rhino Connect | has auto-cutter |
+| Rhino 6000+ | IND, 6-24 mm, heat shrink | not in any INF found yet | DYMO ID 1.5+ | one unmerged community patch says it is also `0922:0016`; unconfirmed |
+| XTL 300 | XTL, 6-24 mm, heat shrink | `USBPRINT\DYMOXTL_3005A95` | DYMO ID | 300 dpi, 256-dot max printable width (GPD) |
+| XTL 500 | XTL, up to 54 mm | `USBPRINT\DYMOXTL_5005B75` | DYMO ID | |
+
+dymo.com's download page (read 2027-01-01) lists DYMO ID v1.6 as the software
+for "all XTL machines" and, separately, for "Rhino 6000+ machines", and sends
+legacy Rhino 6000 owners elsewhere. So DYMO ID 1.6 covers every candidate.
+
+## DYMO packages (all from DYMO's own host)
+
+Kept in `third_party/` (gitignored). Re-download with `curl -L -A Mozilla/5.0`.
+`www.dymo.com` returns 403 to scripted clients; `download.dymo.com` does not.
+
+| Package | URL | SHA-256 |
+| --- | --- | --- |
+| DYMO ID 1.6.180 (current) | `https://download.dymo.com/dymo/Software/DYMOID_1.6.180/DYMOIDSetup.1.6.180.exe` | `6cb78fa778fb586fd20c30ef42e96863985a2a0f12be3e9b9e1006859e64bc8a` |
+| DYMO ID 1.5.1 | `https://download.dymo.com/dymo/Software/DYMOID_1.5.1/DYMOIDSetup.1.5.1.exe` | `a11501869fed22777106984731f78aa77fdc09b48bffaa5796989d6fbd7d60cd` |
+| Rhino Connect 1.4.0.412 | `https://download.dymo.com/dymo/Software/Rhino/RHINOConnectSoftware-1.4.0.412.exe` | `149b8d82c67ac70657876cd94500e3b7e7c4bec4b9de17a48c170263d3a37158` |
+
+### Unpacking DYMO ID 1.6.180
+
+It is a WiX Burn bundle: PE stub, then a small UX cabinet, then the attached
+cabinet holding the MSIs.
+
+```bash
+# find the two "MSCF" cabinet headers; the second is the attached container
+python3 -I -c "import re,sys; d=open(sys.argv[1],'rb').read(); print([hex(m.start()) for m in re.finditer(b'MSCF\\x00\\x00\\x00\\x00', d)])" DYMOIDSetup.1.6.180.exe
+# -> ['0xf1c00', '0x20fe48'] for this build
+tail -c +$((0x20fe48+1)) DYMOIDSetup.1.6.180.exe > attached.cab
+7z x attached.cab a4            # a4 = "DYMO ID.x64.msi", a5 = the x86 MSI
+msiextract -C msi a4            # from the msitools package
+python3 -I tools/extract_dotnet_bundle.py "msi/PFiles64/DYMO/DYMO ID/DYMOID.exe" dymoid_bundle
+```
+
+`DYMOID.exe` is a .NET 10 single-file bundle (618 files);
+`tools/extract_dotnet_bundle.py` unpacks it.
+
+DYMO ID 1.5.1 is an InstallShield "ISSetupStream" installer (not unpacked yet;
+the format is the one handled by the open-source ISx tool). Rhino Connect
+unpacks with plain `7z` to an MSI.
+
+## Where the protocol lives
+
+Inside `msi/PFiles64/DYMO/DYMO ID/`:
+
+| File | What it is | Why it matters |
+| --- | --- | --- |
+| `Drivers/Rhino/Rhino.inf`, `rhino6000.gpd`, `rhino6500.gpd` | Unidrv minidriver, dated 2007-08-29, v1.2.0.829 | geometry per tape width; no raster command bytes in the GPD |
+| `Drivers/Rhino/{amd64,i386}/rhino6000.dll`, `rhino6500.dll` (25 KB) | Unidrv OEM render plugin, exports `FilterGraphics` | generates the raster byte stream |
+| `Drivers/Rhino/{amd64,i386}/rhino6000mon.dll` (16 KB) | language monitor | status polling, error strings (tape size mismatch, no cassette, jam, busy as stand-alone) |
+| `Drivers/XTL/DYMO_XTL.inf`, `xtl300.gpd`, `xtl500.gpd` | Unidrv minidriver, dated 2014-01-02, v1.0.0.202 | XTL geometry: 300 dpi, page sizes for tape, pre-sized and heat-shrink (HST) cartridges |
+| `Drivers/XTL/{amd64,i386}/xtl300.dll`, `xtl500.dll` (24 KB) | Unidrv OEM render plugin | XTL raster byte stream |
+| `Drivers/XTL/{amd64,i386}/xtl300_mon.dll`, `xtl500_mon.dll` (18 KB) | language monitor | XTL status |
+| `Drivers/DLS/...` | LabelManager / LabelWriter drivers | not our printers; useful for comparison only |
+
+Inside the unpacked `DYMOID.exe` bundle:
+
+| File | What it is |
+| --- | --- |
+| `RhinoComLibrary.dll` (950 KB) | C++/CLI mixed-mode library; imports WINSPOOL and SETUPAPI; has a FAT job-file class. Likely how DYMO ID talks to a Rhino 6000+ |
+| `XTLCommunicationLibrary.dll` (420 KB) | C++/CLI mixed-mode; imports HID.DLL, SETUPAPI, WINSPOOL; types `dymo.rcl.NativeXTLDevice`, `PrinterStatus` |
+| `DYMO.PrinterCommands.dll`, `DYMO.Printer.Communication.Base.dll`, `DYMO.Printer.Windows.Base.dll`, `DYMO.Printing.Windows.dll` | pure .NET; command classes, status enums (cassette, cutter, battery), printer classes `Rhino6000`, `Xtl300Printer`, `Xtl500Printer` |
+| `DYMO.Rhino.Common.dll`, `DYMO.Rhino.Services.dll` | pure .NET; `Rhino6000Printer`, `XTL300Printer`, `RhinoPrintingStrategy`, `XTLPrintingStrategy` |
+| `RP6000.bin` (1.5 MB) | probably Rhino firmware; not examined |
+
+## What is already known about the protocol (public prior art)
+
+Not yet verified against DYMO's binaries by this project, and never tested by
+this project on hardware.
+
+**Rhino 6000 (`0922:0016`)**: a LabelManager-style stream, confirmed on real
+hardware by two independent projects, `rhino-print`
+(https://github.com/StevenWolfe/rhino-print, see its `docs/PROTOCOL.md`) and
+`prent` (https://github.com/eiaro/prent). The command family is the one DYMO
+documents for the LabelWriter Duo tape engine (LabelWriter 450 Series Technical
+Reference, appendix B).
+
+| Bytes | Meaning |
+| --- | --- |
+| `1B 41` | status request; the Rhino 6000 answers with 1 byte (`40` when idle) |
+| `1B 42 n` | dot tab: skip n bytes (8 dots each) from the start of the head |
+| `1B 43 n` | tape type 0..12 (0 = black on white) |
+| `1B 44 n` | bytes per raster line that follow each `16`; with n = 0 each bare `16` feeds one blank line |
+| `16` + n bytes | one raster line (one column of dots across the tape) |
+| `1B 45` | cut (no effect on the 6000, which has a manual cutter; the 6500 and 6000+ have auto-cutters) |
+
+- Head is 128 dots (16 bytes per line), 180 dpi in both directions.
+- Bit order is **LSB first** on the Rhino (dot d is bit `d % 8` of byte `d / 8`).
+  The LabelManager family is MSB first; this is the main difference.
+- Image x runs along the tape; the left column is sent first.
+- DYMO's Windows driver sends: 16 zero bytes, `1B 41` (read 1 byte),
+  `1B 43 00`, `1B 44 00` + 20 x `16` (lead-in), the image lines, `1B 41`,
+  then `1B 44 00` + 75 x `16` and `1B 44 00` + 55 x `16` (per `prent`'s capture).
+- A job's tail stays in the printer until more lines are fed, so a blank
+  trailer is needed.
+- A plain `write()` of the whole job to `/dev/usb/lpN` works on the 6000.
+- About 5 s after plug-in the CUPS USB backend probes the device and can kill
+  a write in progress.
+
+**Rhino 6000+**: one unmerged community patch (labelle PR 96,
+https://github.com/labelle-org/labelle/pull/96) prints with the same commands
+and LSB-first bits, and reports USB id `0922:0016`. It has known defects and
+documents no status layout or cutter command. The 6000+ user guide says the
+user enters the tape width on the keypad when a cartridge is inserted, so the
+printer does not sense the width itself.
+
+**XTL 300 / 500**: nothing public at all. Has to come from `xtl300.dll`,
+`xtl300_mon.dll` and `XTLCommunicationLibrary.dll`.
+
 ## Log
 
-- 2027-01-01: Repo created. Read the reference driver. Started research into
-  candidate models and USB ids, official download URLs, existing open-source
-  protocol knowledge (labelle, dymo-cups-drivers, LPrint) and the PAPPL/IPP stack.
-  No results recorded here yet.
+- 2027-01-01: Repo created. Read the reference driver. Research into models,
+  downloads, prior art and the PAPPL/IPP stack.
+- 2027-01-01: Downloaded DYMO ID 1.6.180, 1.5.1 and Rhino Connect. Unpacked
+  DYMO ID 1.6.180 down to the driver DLLs and the .NET bundle. Added
+  `tools/extract_dotnet_bundle.py`. Next: decompile the driver DLLs (Ghidra)
+  and the .NET libraries (ILSpy) and write the protocol up in `docs/`.
 
 ## Rules for this repo
 
@@ -77,14 +199,20 @@ These are outside the repo and have to be recreated elsewhere.
   3.13) with `capstone pefile dnfile pyusb olefile` for disassembly and PE/.NET
   parsing.
 - Already present: `7z`, `cabextract`, `unshield`, `objdump`, `gdb`.
+- Ghidra 12.2 (official NSA GitHub release zip, needs the JDK 21 already here)
+  for the native driver DLLs.
+- .NET SDK 8.0.428 tarball from `builds.dotnet.microsoft.com` unpacked to a
+  scratch directory, then `dotnet tool install ilspycmd --tool-path <dir>` for
+  the .NET libraries.
 
 ## Next steps
 
-1. Pick the most likely model(s) and record USB vendor:product ids and interface
-   class here.
-2. Download the matching DYMO Windows (and macOS, if any) packages into
-   `third_party/` and unpack them.
-3. Find the code that builds the print job byte stream; document the protocol in
-   `docs/`.
-4. Write the driver, plus a way to test its output without a printer.
-5. Write down the steps for the owner to test on the real printer.
+1. Decompile `rhino6000.dll`, `rhino6000mon.dll`, `xtl300.dll`, `xtl300_mon.dll`
+   (Ghidra) and the .NET libraries (ILSpy); write the protocols up in
+   `docs/PROTOCOL.md`, marking each fact with where it came from.
+2. Work out how DYMO ID drives the Rhino 6000+ (through the 2007 Unidrv driver,
+   or directly through `RhinoComLibrary.dll`).
+3. Write the driver, plus a way to test its output without a printer.
+4. Write down the steps for the owner to test on the real printer, starting
+   with `lsusb -v` and `/sys/class/usbmisc/lp*/device/ieee1284_id` to settle
+   the model.
