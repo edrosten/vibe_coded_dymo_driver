@@ -56,9 +56,9 @@ ids), so on Linux the `usblp` module should bind them and create
 | --- | --- | --- | --- | --- |
 | Rhino 6000 (legacy) | IND, 6-24 mm | `USBPRINT\DYMORhino_600040BE` | Rhino Connect, DYMO ID | USB `0922:0016` per two independent public projects |
 | Rhino 6500 | IND | `USBPRINT\DYMORhino_650041AE` | Rhino Connect | has auto-cutter |
-| Rhino 6000+ | IND, 6-24 mm, heat shrink | not in any INF found yet | DYMO ID 1.5+ | one unmerged community patch says it is also `0922:0016`; unconfirmed |
-| XTL 300 | XTL, 6-24 mm, heat shrink | `USBPRINT\DYMOXTL_3005A95` | DYMO ID | 300 dpi, 256-dot max printable width (GPD). USB `0922:0024` "DYMO XTL" per one public `lsusb -v` dump (not known whether that unit was a 300 or a 500) |
-| XTL 500 | XTL, up to 54 mm | `USBPRINT\DYMOXTL_5005B75` | DYMO ID | probably also `0922:0024`; unconfirmed |
+| Rhino 6000+ | IND, 6-24 mm, heat shrink | not in any INF found yet | DYMO ID 1.5+ | one unmerged community patch says it is also `0922:0016`, and DYMO ID has a single Rhino product id, 0x0016; not confirmed on hardware |
+| XTL 300 | XTL, 6-24 mm, heat shrink | `USBPRINT\DYMOXTL_3005A95` | DYMO ID | 300 dpi, 256-dot max printable width (GPD). USB `0922:0024` "DYMO XTL" per one public `lsusb -v` dump and DYMO ID's product id table |
+| XTL 500 | XTL, up to 54 mm | `USBPRINT\DYMOXTL_5005B75` | DYMO ID | USB `0922:0025` per DYMO ID's own product id table (`DYMO.Printer.Windows.Base`, `Usb/PID.cs`) |
 
 ### Telling the models apart
 
@@ -71,7 +71,7 @@ lsusb -d 0922:
 | Output | Meaning |
 | --- | --- |
 | `0922:0016` | Rhino 6000 or 6000+. One USB printer-class interface (bulk OUT `0x02`, bulk IN `0x82`), so only `/dev/usb/lpN` appears |
-| `0922:0024`, "DYMO XTL" | XTL 300 or 500. Composite: interface 0 is printer class (bulk OUT `0x01`, bulk IN `0x81`), interface 1 is HID (interrupt IN `0x82`, 8-byte packets). `/dev/usb/lpN` and a `/dev/hidrawN` appear |
+| `0922:0024` (XTL 300) or `0922:0025` (XTL 500), "DYMO XTL" | XTL. Composite: interface 0 is printer class (bulk OUT `0x01`, bulk IN `0x81`), interface 1 is HID (interrupt IN `0x82`, 8-byte packets). `/dev/usb/lpN` and a `/dev/hidrawN` appear |
 | `0922:1001`, `1003`, `1005`, `1007`, `100f` and a disk appears | a LabelManager in mass-storage mode; not one of ours |
 
 Then `cat /sys/class/usbmisc/lp*/device/ieee1284_id` gives the model string
@@ -179,8 +179,9 @@ Inside the unpacked `DYMOID.exe` bundle:
 
 ## What is already known about the protocol (public prior art)
 
-Not yet verified against DYMO's binaries by this project, and never tested by
-this project on hardware.
+This is what was public before the analysis. `docs/PROTOCOL.md` supersedes
+it: DYMO's binaries agree with it and add a good deal. Never tested by this
+project on hardware.
 
 **Rhino 6000 (`0922:0016`)**: a LabelManager-style stream, confirmed on real
 hardware by two independent projects, `rhino-print`
@@ -245,6 +246,13 @@ printer does not sense the width itself.
   commands, and reports its cartridge by part number (`01 47`). Wrote
   `src/dymo.hpp`. Session stopped here on a usage limit.
 
+- 2027-01-01: Driver written (command line, decoder, IPP application),
+  reviewed against the analysis by three independent reviewers, fixes
+  applied. Waiting on hardware tests.
+- 2027-01-01: Analysis reports and the analysts' scripts committed under
+  `docs/analysis/`. Recipe turned into `tools/redo_analysis.sh` and checked
+  by a from-scratch run.
+
 ## Code map
 
 | File | What it is |
@@ -284,15 +292,42 @@ Design decisions worth knowing:
 
 ## Next steps (as of 2027-01-01)
 
-1. Owner runs `docs/TESTING.md` on the real printer and reports back.
-2. From that: fix tape bands and orientation if wrong, settle how the 6000+
-   ends a job, record the 1284 id and real status bytes in PROTOCOL.md.
-3. Possible later work: XTL pre-sized labels, XTL 500 wide tapes on
-   hardware, reporting PAPPL bugs upstream.
+Everything that can be done without the printer is done. The software side
+is blocked on hardware.
 
-- 2027-01-01: Driver written (command line, decoder, IPP application),
-  reviewed against the analysis by three independent reviewers, fixes
-  applied. Waiting on hardware tests.
+1. On the machine with the printer: clone with `--recurse-submodules`,
+   `make && make check`, install `udev/70-dymo-label.rules` (or run as root
+   for a first try).
+2. Owner works through `docs/TESTING.md` in order and reports what each step
+   printed or said. The command-line tool first; the IPP application last.
+3. Fix whatever that shows. In rough order of how likely each is to be wrong:
+   - tape bands (which dots land on the tape) and which way up the picture
+     comes out: step 3's ruler pattern is there to measure this;
+   - Rhino 6000+ cutting: nothing in the stream marks a job's end, so the
+     driver leaves a 2 s gap between labels (`Options::job_gap_ms`). A guess;
+   - telling a 6000 from a 6000+ (same USB id; the driver asks `1B 56`);
+   - which status bits really mean "stop": only DYMO's own blocking
+     conditions stop a job at present, and `--force` skips those;
+   - XTL only: meaning of several opcodes and the lead-in distance.
+4. Record in `docs/PROTOCOL.md` what the hardware showed: USB id, 1284 id
+   string, real status bytes, and mark the confirmed facts as confirmed.
+   Update the Status table at the top of this file.
+5. IPP application over real USB. It has only been run against files and a
+   fake device. The build patches PAPPL's USB read timeout
+   (`PAPPL_USB_FIX` in the Makefile), and that patch has never met a real
+   device. Then `systemd/dymo-printer-app.service` and a CUPS queue.
+
+Known loose ends, none blocking:
+
+- `rhino_wake` followed by a job's preamble sends 32 zero bytes, not 16.
+  Thought harmless.
+- A wholly blank first XTL label sends its lines before `01 0C`.
+- Read errors on the device are treated as silence (except unplugging).
+- `out_of_tape` and `cutter_jam` are reported but do not stop a job.
+
+Possible later work: XTL pre-sized (die-cut) labels, XTL 500 wide tapes on
+hardware, reporting the two PAPPL bugs upstream, DYMO ID 1.5.1 (not
+unpacked; nothing suggests it holds anything new).
 
 ## Rules for this repo
 
