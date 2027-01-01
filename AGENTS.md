@@ -43,7 +43,7 @@ another machine with no other context.
 | Driver binaries located | Yes, inside DYMO ID 1.6.180 (see "Where the protocol lives") |
 | Driver binaries decompiled | Yes (Ghidra for the native DLLs, ILSpy for the .NET libraries), into `third_party/decomp/` (gitignored). Recipe below |
 | Wire protocol | **Written up in `docs/PROTOCOL.md`** (2027-01-01), both families, each fact checked by a second reader. Not hardware-confirmed. Older note: Rhino 6000 family also known from public prior art. XTL: nothing public; DYMO's XTL plug-in uses `01 <opcode> ...` commands, not ESC sequences |
-| Driver code | `src/picture.hpp` (tested), `src/dymo.hpp` (encoders, status, print sequence; compiles, NO tests yet). No front end yet |
+| Driver code | Written and tested against DYMO's worked examples and by an independent decoder: `src/dymo.hpp` (core), `src/dymoprint.cpp` (command line), `src/dymodecode.cpp` (stream back to pictures), `src/dymo-printer-app.cpp` (IPP, on PAPPL). See "Code map" |
 | Tested on hardware | No. The printer has never been attached to the dev machine |
 
 ## Candidate printers
@@ -237,30 +237,53 @@ printer does not sense the width itself.
   commands, and reports its cartridge by part number (`01 47`). Wrote
   `src/dymo.hpp`. Session stopped here on a usage limit.
 
-## Where the work stopped (2027-01-01)
+## Code map
 
-Done: protocol doc, `src/picture.hpp` + `tests/test_picture.cpp`,
-`src/dymo.hpp` (compiles only), PAPPL 1.4.13 as submodule `vendor/pappl`
-(builds with `tools/fetch_deps.sh`), `Makefile` (names files that do not
-exist yet).
+| File | What it is |
+| --- | --- |
+| `docs/PROTOCOL.md` | the wire protocols, each fact tagged with its source |
+| `docs/TESTING.md` | what the owner should try on the real printer, in order |
+| `docs/IPP.md` | building, installing and using the IPP printer application |
+| `src/picture.hpp` | grey to dots (reference driver's gamma + JJN diffusion), rotation, PNM |
+| `src/dymo.hpp` | models, tape tables, Rhino and XTL encoders, status decoding, the print sequence, test pattern. Pure: I/O goes through a `Port` of two functions |
+| `src/usblp.hpp` | finding printers in sysfs, a `Port` on `/dev/usb/lpN` |
+| `src/dymoprint.cpp` | command-line tool: PNM in, device or file out; `--status`, `--test-pattern` |
+| `src/dymodecode.cpp` | job stream back to PBM plus a command trace. Written from PROTOCOL.md alone as an independent check |
+| `src/dymo-printer-app.cpp` | PAPPL printer application (IPP Everywhere). `make app` |
+| `tests/test_picture.cpp`, `tests/test_dymo.cpp` | unit tests; the latter pins DYMO's worked examples byte for byte |
+| `tests/roundtrip.sh` | dymoprint to dymodecode for every model and tape, pixel-exact |
+| `udev/`, `systemd/` | device permissions; user service for the printer application |
 
-Still to write, in order:
-1. `tests/test_dymo.cpp`: golden streams. Rhino: tape `{first 32, count 68}`,
-   lines all-on / blank / page x=0 / page x=67 must give, after 16 zeros and
-   `1B 43 00`: `1B 44 00 16x20 | 1B 42 04 1B 44 09 16 FFx8 0F | 1B 44 00 16 |
-   1B 42 0C 1B 44 01 16 08 | 1B 42 04 1B 44 01 16 01 | feeds 75, 26, 55`.
-   XTL: 99-dot line, job id 5, must give the 72-byte stream in the decomp
-   report `xtl_render.md` section V4.
-2. `src/dymoprint.cpp`: PNM in, `/dev/usb/lpN` or file out; `--status`,
-   `--test-pattern`, `--tape`, `--offset`, `--no-cut`. Needs a Port over a
-   file descriptor with poll() timeouts, and model detection from sysfs
-   (`idProduct`, `ieee1284_id`; on `0016` try `1B 56` to tell 6000+ from 6000).
-3. `src/dymodecode.cpp` (stream back to PBM), written from PROTOCOL.md alone
-   as an independent check, and a round-trip test.
-4. `src/dymo-printer-app.cpp` (PAPPL; design notes were in session scratch:
-   roll media, `BLACK_8|SGRAY_8` raster, localhost, port 8000), udev rule for
-   `0922:0016/0024/0025`, systemd user unit.
-5. `docs/TESTING.md`: hardware steps, starting with the test pattern.
+Build: `make`, `make check`, `make app` (needs `git submodule update --init`
+and either the dev packages or `tools/fetch_deps.sh`).
+
+Design decisions worth knowing:
+
+- A "page" in `dymo.hpp` is in the printer's orientation (row = one line
+  across the tape). A label as read is turned with `label_to_page`.
+- Tape bands (`Tape::first`, `count`) are what DYMO ID effectively does, not
+  the older driver's named sizes; derivation in PROTOCOL.md. They are the
+  least certain numbers in the project. `--test-pattern` exists to check them.
+- Rhino 6000+ with cutting: `1B 70 30` once, then one job per label with a
+  2 s gap, because nothing in the stream marks a job's end. Unproven.
+- Only the conditions DYMO's own monitor blocks on stop a job; `--force`
+  skips even those.
+- PAPPL 1.4.13 has a bug that makes the server deaf for up to 30 s after
+  each connection; the Makefile patches the build copy (see `PAPPL_FIX`).
+- XTL pre-sized (die-cut) cartridges are recognised and refused; only
+  continuous tape and tube are supported.
+
+## Next steps (as of 2027-01-01)
+
+1. Owner runs `docs/TESTING.md` on the real printer and reports back.
+2. From that: fix tape bands and orientation if wrong, settle how the 6000+
+   ends a job, record the 1284 id and real status bytes in PROTOCOL.md.
+3. Possible later work: XTL pre-sized labels, XTL 500 wide tapes on
+   hardware, reporting PAPPL bugs upstream.
+
+- 2027-01-01: Driver written (command line, decoder, IPP application),
+  reviewed against the analysis by three independent reviewers, fixes
+  applied. Waiting on hardware tests.
 
 ## Rules for this repo
 
@@ -299,15 +322,3 @@ These are outside the repo and have to be recreated elsewhere.
   The newest ilspycmd refuses to install on SDK 8 ("Format version is higher
   than supported"), hence the pinned version. Run with `DOTNET_ROOT=<sdk dir>`
   and `DOTNET_CLI_TELEMETRY_OPTOUT=1`.
-
-## Next steps
-
-1. Decompile `rhino6000.dll`, `rhino6000mon.dll`, `xtl300.dll`, `xtl300_mon.dll`
-   (Ghidra) and the .NET libraries (ILSpy); write the protocols up in
-   `docs/PROTOCOL.md`, marking each fact with where it came from.
-2. Work out how DYMO ID drives the Rhino 6000+ (through the 2007 Unidrv driver,
-   or directly through `RhinoComLibrary.dll`).
-3. Write the driver, plus a way to test its output without a printer.
-4. Write down the steps for the owner to test on the real printer, starting
-   with `lsusb -v` and `/sys/class/usbmisc/lp*/device/ieee1284_id` to settle
-   the model.

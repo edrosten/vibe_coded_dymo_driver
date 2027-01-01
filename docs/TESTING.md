@@ -93,7 +93,7 @@ What to look at:
    | 9 mm | 36 to 85 | 12 to 102 of 104 |
    | 12 mm | 27 to 94 | 26 to 124 of 142 |
    | 19 mm | 7 to 118 | 23 to 204 of 224 |
-   | 24 mm | 0 to 127 | 8 to 248 of 256 |
+   | 24 mm | 0 to 126 | 8 to 248 of 256 |
 
    On an XTL, also note whether the ruler is centred on the tape.
 4. **Blank tape at each end.** Roughly how many millimetres before the first
@@ -149,6 +149,10 @@ build/dymoprint --tape 12 --no-cut hello.pgm hello.pgm
 See `IPP.md`.
 
 ## If something goes wrong
+
+- The driver refuses to print because of what the printer reports, and you
+  think the printer is fine: add `--force`, and send me the `--status`
+  output. The meanings of the status bits are DYMO's and unproven.
 
 - Nothing prints, Rhino: save a job to a file and look at it:
 
