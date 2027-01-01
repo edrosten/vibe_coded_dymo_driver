@@ -1,0 +1,363 @@
+# DYMO Rhino and XTL wire protocols
+
+What a host has to send to a DYMO Rhino 6000 / 6000+ / 6500 or XTL 300 / 500 to
+print a picture, and what it can read back.
+
+**Nothing in this document has been tried on a printer by this project.** Every
+statement says where it comes from:
+
+- **[code]** read out of DYMO's Windows software (DYMO ID 1.6.180) by static
+  analysis. The binary and function are named so it can be rechecked. Each of
+  these was derived by one reader and then re-derived by a second, independent
+  one from the other CPU architecture's build of the same file.
+- **[public]** reported by someone else who tested on hardware (original
+  Rhino 6000 only). Sources are listed at the end.
+- **[inferred]** our interpretation. The bytes are known; the meaning is a guess.
+- **[unknown]** not known.
+
+Addresses are for the 32-bit builds (image base `0x70000000`) unless marked.
+
+Contents: [transport](#transport) · [Rhino](#rhino-6000-6000-6500) ·
+[XTL](#xtl-300--xtl-500) · [what to check first on hardware](#what-to-check-first-on-hardware) ·
+[sources](#sources)
+
+## Transport
+
+Both families are USB printer-class devices (Windows binds them as `USBPRINT\...`),
+so on Linux the `usblp` module gives a `/dev/usb/lpN` that can be written and
+read. The host writes to the bulk OUT endpoint and reads replies from the bulk
+IN endpoint of the same interface. DYMO's own tools for status and settings use
+that same pair of pipes, not a side channel [code: `RhinoComLibrary.dll`,
+`CUsb` opens the usbprint device interface with `CreateFileW`].
+
+| | USB id | Interfaces |
+| --- | --- | --- |
+| Rhino 6000 | `0922:0016` [public] | printer 07/01/02, bulk OUT `0x02`, bulk IN `0x82` [public] |
+| Rhino 6000+ | `0922:0016` [public, one unconfirmed report]; DYMO ID has a single Rhino product id constant, 0x0016 [code: `DYMO.Printer.Windows.Base`, `Usb/PID.cs`] | expected as above |
+| Rhino 6500 | [unknown] | expected as above |
+| XTL 300 / 500 | `0922:0024` "DYMO XTL" [public, one `lsusb -v` dump, model not stated] | printer 07/01/02 (bulk OUT `0x01`, IN `0x81`) plus a HID interface (interrupt IN `0x82`, 8 bytes) whose purpose is [unknown]; DYMO's print path does not use it |
+
+The Rhino 6000+ has no driver of its own. DYMO ID drives it through the
+"RHINO 6000" Windows driver, and that driver is only bound to the hardware id
+`USBPRINT\DYMORhino_600040BE`, so a 6000+ must identify itself exactly as an
+original 6000 does [code: `Rhino.inf`; `DYMO.Rhino.Common`, `Rhino6000Printer`
+maps driver name "RHINO 6000" to model name "RHINO 6000+"]. Expect `lsusb` and
+the IEEE-1284 id to be the same for both.
+
+---
+
+## Rhino 6000, 6000+, 6500
+
+### Summary
+
+- 180 dpi in both directions. Head of 128 dots = 16 bytes per line
+  [code: `rhino6000.dll` table at `0x70001554`, `0x70001558`; `rhino6000.gpd`].
+- A job is: 16 zero bytes, then a stream of two-byte `ESC x` commands and
+  `SYN`-prefixed raster lines. There is no framing, checksum or end marker.
+- Dot `d` of a line is bit `d % 8` (least significant = 0) of data byte `d / 8`,
+  counting from the first byte of a full 16-byte line [code, and public].
+- Dot 0 is at the top of the text when the label is read with the end that
+  came out first on the left [public, original 6000].
+- The 6000 and 6500 use the same code with different constants. The 6000+
+  uses the 6000's.
+
+### Commands, host to printer
+
+| Bytes | Name | Meaning | Source |
+| --- | --- | --- | --- |
+| `1B 41` | status | printer replies with 1 byte (DYMO reads up to 8 and uses the first) | [code: `rhino6000mon.dll` `0x700015f7`] [public] |
+| `1B 42 n` | dot tab | the data bytes of following lines start at byte `n` of the line (skip `8n` dots) | [code: `rhino6000.dll` `0x70003193`] [public] |
+| `1B 43 n` | tape colour | `n` = 0..12, 0 = black on white. Sent once at job start. The only command that comes from the GPD file and not from code. What the printer does with it is [unknown] (heat setting, presumably) | [code: `rhino6000.gpd`, `TapeCassetteColor`] |
+| `1B 44 n` | bytes per line | each following `16` is followed by `n` data bytes. With `n` = 0 every bare `16` feeds one blank line | [code: `rhino6000.dll` `0x700021a6`, `0x70003193`] [public] |
+| `16` + n bytes | line | print one line and advance one dot row (1/180 inch) | [code] [public] |
+| `1B 45` | cut | sent only by the 6500 build. Has no effect on an original 6000 [public] | [code: `rhino6000.dll` `0x70001980`, `0x70001d0d`; flag at `0x7000158c`] |
+| `1B 70 m` | cutter mode | `m` = `30` cut at end of job, `31` chain marks (no cut). 6000+ only [inferred]. No reply | [code: `RhinoComLibrary.dll`, `CCommHelper::SetCutterMode`] |
+| `1B 58` | extended status | printer replies with 8 bytes, see below. 6000+ only [inferred] | [code: `RhinoComLibrary.dll`, `CCommHelper::GetStatusEx`] |
+| `1B 56` | version | printer replies with a length byte `n` then `n` bytes of text | [code: `RhinoComLibrary.dll`, `CCommHelper::GetVersion`] |
+| `1B 4C`, `1B 55` | lock, unlock | printer replies with 1 byte, `01` = success. Used by DYMO's file-transfer code, not for printing | [code: `RhinoComLibrary.dll`, `CUsb::LockDevice`] |
+
+The language monitor's stream scanner also knows `1B 50` as a command with no
+parameter [code: `rhino6000mon.dll` `0x700017d1`]; nothing in the package
+sends it and its meaning is [unknown].
+
+Other things `RhinoComLibrary.dll` can send (`1B 57 ...` for reading and
+writing the printer's flash file system, `1B 5A 03 FF 88` to reboot) are not
+needed to print and are not described here.
+
+Whether an original Rhino 6000 answers, ignores or misreads `1B 58`, `1B 56`
+and `1B 70` is [unknown]. DYMO ID sends them to anything on the "RHINO 6000"
+driver without checking.
+
+### Status replies
+
+`1B 41` reply, one byte. Only three bits are looked at by DYMO's monitor
+[code: `rhino6000mon.dll` `0x700019e8`, `0x700019ae`]:
+
+| Bit | Tested as | What DYMO then tells the user |
+| --- | --- | --- |
+| `0x40` | must be set, else wait and ask again every 100 ms | "Please insert a tape cassette in the printer." |
+| `0x04` | must be clear | "There was an error when printing." |
+| `0x10` | must be clear | "There is a label blocking the tape exit slot." |
+
+An idle original 6000 answers `40` [public]. The other five bits are
+[unknown]. The monitor contains texts for "tape size does not match" and
+"printer is being used stand-alone" but no code that shows them, so **the
+Windows driver never reads the tape width from the printer**. A missing reply
+(2 s) is not treated as an error; the job is sent anyway.
+
+`1B 58` reply, eight bytes [code: `RhinoComLibrary.dll`, `ManagedRhinoDeviceGateway`]:
+
+| Byte | Meaning |
+| --- | --- |
+| 0 | `01` = busy [inferred]: DYMO waits, asking again every 100 ms, until it is not `01` before sending `1B 70` |
+| 5, high nibble | charging: 1 charging, 2 idle, 3 error |
+| 5, low nibble | 1 external power present, 2 not present |
+| 6, high nibble | non-zero = battery fitted |
+| 6, low nibble | battery: 1 high, 2 low, 3 critically low, 4 empty |
+| 1 to 4, 7 | never read by DYMO's code: [unknown] |
+
+No tape width or cassette type readback exists in DYMO's code for the Rhino
+family (`IsCassetteDetectionSupported` is false). On the 6000+ the user types
+the width in on the printer's own keypad.
+
+### What DYMO's driver sends for a job
+
+Three layers produce the bytes. The rendering plug-in (`rhino6000.dll`) writes
+the stream. Unidrv inserts the one GPD command. The language monitor
+(`rhino6000mon.dll`) removes the plug-in's first byte (a private tape-width
+code 01..05 that is stored and never used), puts 16 zero bytes in front, and
+inserts status polls. On the wire, in order [code]:
+
+```
+00 x16                          preamble
+1B 41   -> read 1 byte          status (again before each later spooler buffer
+                                that starts on a command boundary)
+1B 43 00                        tape colour
+1B 44 00, 16 x20                leader: 20 blank lines
+
+for each line of the picture:
+    blank line:                 counted, and sent later as 1B 44 00 + one 16 each
+    otherwise:
+        1B 42 first             only if `first` differs from the last one sent
+        1B 44 n  16  data[n]    first = index of first non-zero byte,
+                                n = bytes up to and including the last non-zero one
+
+1B 44 00, 16 x75                trailer: 75 blank lines
+1B 44 00, 16 xk                 only if the label so far is shorter than the
+                                minimum (125 lines on the 6000, 105 on the 6500)
+1B 44 00, 16 x55                feed the end of the label to the cutter
+1B 45                           6500 only, and only in "cut at page end" mode
+```
+
+The 16 zero bytes are presumably there to complete any raster line a previous,
+interrupted job left half sent [inferred].
+
+Constants [code: `rhino6000.dll` / `rhino6500.dll` table at `0x7000153c`]:
+
+| | 6000 (and 6000+) | 6500 |
+| --- | --- | --- |
+| leader base | 75 lines | 75 |
+| head to cutter | 55 lines (7.8 mm) | 55 |
+| first leader sent | 75 - 55 = 20 lines | 20 |
+| trailer | 75 lines | 75 |
+| minimum label | 125 lines | 105 |
+| sends `1B 45` | never | yes, in cut mode |
+
+The leader is short by 55 lines because, after a cut, 55 lines of blank tape
+are already between the head and the cutter. The result is a 75-line
+(10.6 mm) blank margin at each end of every label.
+
+Between pages of one job [code: `rhino6000.dll` `0x70001980`]:
+
+- 6000 and 6000+: a chain mark, then a 75-line leader for the next page. The
+  chain mark is one full-width line, `1B 42 00 1B 44 10 16` + 16 bytes, with
+  three dots set near each edge of the tape (for 12 mm: dots 32-34 and 93-95).
+- 6500 in cut mode: pad to the minimum length, feed 55, `1B 45`, then a
+  20-line leader.
+
+How the 6000+ cuts: DYMO ID sets the mode beforehand with `1B 70 30` and then
+sends **one job per label**; in chain-mark mode (`1B 70 31`) it sends all
+labels as pages of one job [code: `DYMO.Rhino.Services`,
+`RhinoPrintingStrategy.EnumeratePrintJobs`]. Nothing in the stream marks the
+end of a job, so what makes the 6000+ cut is [unknown]; most likely it cuts
+when it has printed everything it was sent and goes idle [inferred].
+
+### Where each tape sits on the head
+
+The plug-in shifts each line so that the picture lands on the tape. The shift
+comes from per-width tables in the DLL plus per-width corrections that DYMO
+ID's installer writes to the registry (`HKLM\Software\DYMO\rhino6000`:
+6 mm +4, 9 mm -5, 12 mm -4, 19 mm -7, 24 mm +1) [code: `rhino6000.dll`
+`0x70002f53`, tables at `0x70001564` and `0x70001578`; installer `Registry`
+table].
+
+Working DYMO ID's page set-up through those tables gives these head dots for
+the printable band of each tape:
+
+| Tape | Printable dots (GPD) | Head dots [inferred] | Hardware evidence [public, original 6000] |
+| --- | --- | --- | --- |
+| 6 mm | 38 | 42..79 | none |
+| 9 mm | 50 | 36..85 | tape physically covers about dots 30..91; a picture at 36..85 printed whole, one at 44..93 was clipped |
+| 12 mm | 68 | 27..94 | none |
+| 19 mm | 112 | 7..118 | 126 usable dots, 2..127 |
+| 24 mm | 128 | 0..127 | none |
+
+"Inferred" because it depends on two things not visible in the driver: that
+DYMO ID draws a bitmap exactly as tall as the printable band at the page
+origin, and the direction in which Windows rotates a landscape page. The 9 mm
+and 19 mm rows agree with what others measured, which is some comfort. **Treat
+the offsets as starting values to be checked with a test print.**
+
+The driver's own tables, without the registry corrections, put the default
+("centred") picture at 6 mm 46..83, 9 mm 44..93, 12 mm 32..99, 19 mm 0..111,
+24 mm 0..127 on the 6000, and a few dots differently on the 6500 [code].
+
+---
+
+## XTL 300 / XTL 500
+
+Nothing about this protocol was public. Everything below is [code] for the
+bytes and their order, and [inferred] for what each command means to the
+printer, unless marked otherwise.
+
+### Summary
+
+- 300 dpi [code: `xtl300.gpd`; data block in `xtl300.dll`].
+- Everything the host sends is wrapped in frames with a 7-byte header.
+- Inside the print-data frames is a stream of `01 xx` commands. Raster goes
+  one head line at a time, uncompressed, most significant bit first, 1 = dot.
+- The host does not position the picture on the tape. It says how many bytes
+  wide its lines are and the printer does the rest [inferred].
+- The XTL 300 and 500 run the same code. The 500 additionally gets a cut
+  command.
+
+### Frames
+
+[code: `xtl300_mon.dll` `0x7000170b`]
+
+```
+C3  L3 L2 L1 L0  60  type  payload...
+```
+
+`L` is the payload length plus 7, big-endian. No checksum, no trailer.
+
+| Type | Payload | Use |
+| --- | --- | --- |
+| `10` | `01 80` | status request |
+| `11` | any slice of the print stream | print data |
+| `01` | `01 61 04 j0 j1 j2 j3` | cancel the job with that id (little-endian, the same id the stream carried in `01 08`) |
+
+DYMO sends the header and the payload as two separate writes. Whether the
+printer minds them arriving in one USB transfer is [unknown]. The print stream
+is cut into frames wherever the Windows spooler's buffers happen to end, so a
+command can straddle two frames and the printer must cope with that
+[inferred].
+
+### Status
+
+Request: `C3 00 00 00 09 60 10 01 80`. DYMO then reads 17 bytes (waiting up to
+2 s) and looks only at bytes 9, 10 and 11, called `s0`, `s1`, `s2` here
+[code: `xtl300_mon.dll` `0x70001776`, `0x70001b0c`]. The first 9 bytes are
+never examined; presumably a 7-byte frame header and two more bytes [inferred].
+
+| Test | DYMO's reaction |
+| --- | --- |
+| `s0 & 0x10`, or `(s0 & 0x0C) == 0x04` | "Please insert a tape cassette"; ask again every 100 ms |
+| `(s0 & 0x03) == 0x02` | "Battery level is too low to print" |
+| `(s1 & 0x38) == 0x30` | "There is a label blocking the tape exit slot" |
+| `(s2 & 0x07)` is 2 or 3 | busy [inferred]: wait 500 ms and ask again, no message |
+| `(s2 & 0x07) == 7` | "There was an error when printing" |
+
+No reply within 2 s counts as "go ahead". The monitor does this once, before
+the first data of a job. It reads nothing afterwards and sends nothing at the
+end of a normal job.
+
+### Print stream
+
+[code: `xtl300.dll`, line emitter `0x70002a19`, page hooks `0x700017d0`,
+`0x70001853`, `0x70001941`]
+
+| Bytes | When | Meaning [inferred] |
+| --- | --- | --- |
+| `01 1E` | first thing in the job | start of job |
+| `01 08 j0 j1 j2 j3` | next | job id, little-endian (Windows uses its spooler job number) |
+| `01 03 lo hi 00 00` | before the first non-blank line of each page | feed before printing, in 1/100 mm: the blank lines at the top of the page converted to 1/100 mm, plus 600 for continuous tape |
+| `01 04 98 00 00 00` | straight after `01 03` | constant 152 = 1.52 mm; which margin it sets is [unknown] |
+| `01 0C w 00` | after `01 04`, first page only | `w` = bytes in a full-width line |
+| `01 0B k` | when `k` changes | tab: the data of following lines starts at byte `k` |
+| `01 0A n` | before every non-blank line, and once before a run of blank ones | bytes of data per line |
+| `01 01` + n bytes | each line | print one line, advance one dot row (1/300 inch) |
+| `01 02` | end of every page | end of label |
+| `01 07` | before page 2, 3, ... on continuous tape, when no cut was sent | separator without a cut |
+| `01 05` | XTL 500 only: between pages in "cut at page end" mode, and always before `01 1F` | cut |
+| `01 1F` | last thing in the job | end of job |
+
+Blank lines inside a page are sent as `01 0A 00` followed by one `01 01` each.
+Leading zero bytes of a line are skipped with the tab, trailing ones by a
+smaller `n`.
+
+A one-page job on continuous tape is therefore:
+
+```
+01 1E
+01 08 <job id>
+01 03 58 02 00 00          6.00 mm, no blank lines at the top
+01 04 98 00 00 00
+01 0C w 00
+[01 0B k] 01 0A n 01 01 <n bytes>       for each line
+01 02
+01 1F
+```
+
+all of it carried in `C3 ... 60 11` frames, after one status request.
+
+### Geometry
+
+- Lines run across the tape, in the order they are printed. The first pixel
+  of a line is bit 7 of its first byte.
+- With the label read so that the end printed first is on the left, the first
+  pixel of each line is at the **bottom** of the text [inferred from how
+  Windows rotates landscape pages; the same reasoning gives the right answer
+  for the Rhino, where the orientation is known from hardware].
+- The line width is whatever page width the application chose; the plug-in
+  has no table of tape widths. The fixed paper sizes in `xtl300.gpd` give, for
+  continuous tape: 6 mm 56 dots, 9 mm 90, 12 mm 99, 19 mm 182, 24 mm 241; and
+  for continuous heat-shrink tube: 6 mm 45, 12 mm 99, 24 mm 241. The largest
+  line the XTL 300 driver will produce is 256 dots (32 bytes); the XTL 500,
+  672 dots.
+- How the printer places a line of `w` bytes on the tape (centred, or from
+  one edge) is [unknown].
+
+---
+
+## What to check first on hardware
+
+In rough order of how much rests on each:
+
+1. Which model it is: `lsusb -d 0922:` and
+   `cat /sys/class/usbmisc/lp*/device/ieee1284_id`.
+2. Rhino: that a picture comes out the right way up and not mirrored, and
+   which head dots fall on the tape (the driver has a test pattern for this).
+3. Rhino 6000+: that `1B 58` is answered, and that the printer cuts after a
+   job once `1B 70 30` has been sent.
+4. XTL: that anything prints at all; then orientation, and where a line
+   narrower than the tape lands.
+5. Status replies: what the bytes are with and without a cassette.
+
+## Sources
+
+DYMO's software, all from `download.dymo.com` (see `AGENTS.md` for URLs and
+hashes): DYMO ID 1.6.180, containing `Drivers/Rhino/` (`Rhino.inf`,
+`rhino6000.gpd`, `rhino6000.dll`, `rhino6000mon.dll`, and the 6500
+equivalents), `Drivers/XTL/` (`DYMO_XTL.inf`, `xtl300.gpd`, `xtl300.dll`,
+`xtl300_mon.dll`, and the 500 equivalents), and the application libraries
+`RhinoComLibrary.dll`, `XTLCommunicationLibrary.dll`, `DYMO.Rhino.Services.dll`,
+`DYMO.Rhino.Common.dll`, `DYMO.DLS.Runtime.dll`.
+
+Public work on the original Rhino 6000, tested on hardware by its authors:
+
+- rhino-print, https://github.com/StevenWolfe/rhino-print (`docs/PROTOCOL.md`)
+- prent, https://github.com/eiaro/prent (issue 61, pull request 65)
+- labelle pull request 96 (Rhino 6000+, unmerged),
+  https://github.com/labelle-org/labelle/pull/96
+- XTL USB descriptors: https://linux-hardware.org/?probe=304abac74b&log=lsusb
