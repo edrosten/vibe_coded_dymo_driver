@@ -35,6 +35,12 @@ PAPPL=build/pappl
 # next timer (up to 30 seconds), because the test for "too many clients" was
 # lost from papplSystemRun. This puts it back in the copy that gets built.
 PAPPL_FIX=sed -i 's/^    else if (system->listeners\[0\]\.events)$$/    else if (system->num_clients >= system->max_clients \&\& system->listeners[0].events)/'
+# PAPPL waits 10 seconds in a USB read for a printer that says nothing, and
+# then reports an error and drops anything that did arrive. The driver reads
+# before every request to clear out stale replies, and mostly there are none.
+# This makes such a read give up after 50 ms and return what it got (usually
+# nothing, 0).
+PAPPL_USB_FIX=sed -i 's/(int)bytes, &icount, 10000)) < 0)$$/(int)bytes, \&icount, 50)) < 0 \&\& error != LIBUSB_ERROR_TIMEOUT)/'
 CUPS_CFLAGS=$(shell $(PKG_CONFIG) --cflags cups 2>/dev/null || cups-config --cflags 2>/dev/null)
 
 HEADERS=src/dymo.hpp src/picture.hpp src/usblp.hpp
@@ -71,6 +77,8 @@ $(PAPPL)/pappl/libpappl.a:
 	rm -rf $(PAPPL)/.git
 	$(PAPPL_FIX) $(PAPPL)/pappl/system.c
 	@grep -q 'num_clients >= system->max_clients' $(PAPPL)/pappl/system.c || { echo "the PAPPL listening fix did not apply"; exit 1; }
+	$(PAPPL_USB_FIX) $(PAPPL)/pappl/device-usb.c
+	@grep -q 'icount, 50)) < 0 && error != LIBUSB_ERROR_TIMEOUT' $(PAPPL)/pappl/device-usb.c || { echo "the PAPPL USB read fix did not apply"; exit 1; }
 	cd $(PAPPL) && ./configure --disable-shared --disable-libpam --with-dnssd=avahi --with-tls=gnutls > configure.log 2>&1 || { tail -20 configure.log; exit 1; }
 	$(MAKE) -C $(PAPPL)/pappl libpappl.a > $(PAPPL)/make.log 2>&1 || { tail -20 $(PAPPL)/make.log; exit 1; }
 

@@ -188,17 +188,22 @@ static bool same_medium(const pappl_media_col_t& a, const pappl_media_col_t& b) 
 // Settings PAPPL keeps as attributes of the printer
 //
 
-static const char* const kept_attributes[] = {"offset-default", "offset-supported", "finishings-default", "finishings-col-default"};
+static const char* const kept_attributes[] = {"offset-default",     "offset-supported",       "ignore-status-default",
+                                              "ignore-status-supported", "finishings-default", "finishings-col-default"};
 
 static bool can_cut(const Model& model) {
 	return model.cut_command || model.cut_mode;
 }
 
 // "offset" moves the picture across the tape, for a printer whose tape does
-// not sit quite where DYMO's numbers say. Cutting is on unless turned off.
+// not sit quite where DYMO's numbers say. "ignore-status" sends jobs whatever
+// the printer says about itself, in case this driver has the meaning of a
+// status bit wrong. Cutting is on unless turned off.
 static void add_settings(ipp_t* attrs, const Model& model) {
 	ippAddInteger(attrs, IPP_TAG_PRINTER, IPP_TAG_INTEGER, "offset-default", 0);
 	ippAddRange(attrs, IPP_TAG_PRINTER, "offset-supported", -model.head_dots / 2, model.head_dots / 2);
+	ippAddBoolean(attrs, IPP_TAG_PRINTER, "ignore-status-default", false);
+	ippAddBoolean(attrs, IPP_TAG_PRINTER, "ignore-status-supported", true);
 
 	if(can_cut(model)) {
 		ipp_t* trim = ippNew();
@@ -221,16 +226,29 @@ static ipp_t* settings_of(pappl_printer_t* printer) {
 	return kept;
 }
 
-static int offset_of(pappl_printer_t* printer, const pappl_pr_options_t& options) {
-	// PAPPL passes a vendor option on only if the job itself carried it.
-	if(const char* value = cupsGetOption("offset", options.num_vendor, options.vendor))
-		return atoi(value);
+// A setting as text: the job's own value if it gave one, else the printer's
+// default. PAPPL passes a vendor option on only if the job itself carried it.
+static string setting(pappl_printer_t* printer, const pappl_pr_options_t& options, const string& name) {
+	if(const char* value = cupsGetOption(name.c_str(), options.num_vendor, options.vendor))
+		return value;
 
+	char text[256] = "";
 	ipp_t* attrs = papplPrinterGetDriverAttributes(printer);
-	ipp_attribute_t* attr = ippFindAttribute(attrs, "offset-default", IPP_TAG_INTEGER);
-	const int offset = attr ? ippGetInteger(attr, 0) : 0;
+	if(ipp_attribute_t* attr = ippFindAttribute(attrs, (name + "-default").c_str(), IPP_TAG_ZERO))
+		ippAttributeString(attr, text, sizeof(text));
 	ippDelete(attrs);
-	return offset;
+	return text;
+}
+
+// The range is the one the printer advertises. A job that asks for more gets
+// the nearest it can have.
+static int offset_of(pappl_printer_t* printer, const pappl_pr_options_t& options, const Model& model) {
+	const int most = model.head_dots / 2;
+	return std::clamp(atoi(setting(printer, options, "offset").c_str()), -most, most);
+}
+
+static bool ignore_status_of(pappl_printer_t* printer, const pappl_pr_options_t& options) {
+	return setting(printer, options, "ignore-status") == "true";
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -302,6 +320,7 @@ static bool describe_printer(pappl_system_t*, const char* driver_name, const cha
 	// PAPPL lets the default for finishings be changed only if it is also
 	// named as a vendor option.
 	data->vendor[data->num_vendor++] = "offset";
+	data->vendor[data->num_vendor++] = "ignore-status";
 	if(can_cut(*model)) {
 		data->finishings = PAPPL_FINISHINGS_TRIM;
 		data->vendor[data->num_vendor++] = "finishings";
@@ -368,8 +387,15 @@ static bool two_way(pappl_printer_t* printer) {
 //
 // A USB read must offer room for a whole packet or the packet is lost, so
 // reads are always into a big buffer and what is not wanted yet is kept for
-// next time. PAPPL's USB read waits up to ten seconds for a printer that
-// says nothing, however short `timeout_ms` is.
+// next time.
+//
+// dymo.hpp reads with a 30 ms limit before every request, to clear out stale
+// replies, and expects nothing back most of the time. PAPPL as released
+// waits ten seconds in a USB read for a printer that says nothing and then
+// calls it an error, which would make every request take ten seconds. The
+// Makefile changes the copy of PAPPL this is linked with so that such a read
+// gives up after 50 ms and returns 0. Other kinds of device may still hold
+// a read for longer than asked.
 static Port port_on(pappl_device_t* device, bool reads) {
 	Port port;
 	port.write = [device](const Bytes& bytes) {
@@ -392,7 +418,7 @@ static Port port_on(pappl_device_t* device, bool reads) {
 				else if(n < 0 || std::chrono::steady_clock::now() >= give_up)
 					return Bytes{};
 				else
-					pause_ms(10);
+					pause_ms(5);   // for a device whose read does not wait at all
 			}
 			const size_t n = std::min(want, kept->size());
 			const Bytes got(kept->begin(), kept->begin() + n);
@@ -477,14 +503,18 @@ static bool end_page(pappl_job_t* job, pappl_pr_options_t* options, pappl_device
 }
 
 // What an XTL says is in it. Null if it does not say or this driver has no
-// such tape; throws if it holds something that cannot be printed on.
-static const Tape* ask_loaded_tape(const Port& port, const Model& model) {
+// such tape; throws if it holds something that cannot be printed on, unless
+// told to carry on regardless.
+static const Tape* ask_loaded_tape(const Port& port, const Model& model, bool regardless = false) {
 	const int part = ask_xtl_cartridge(port);
 	const auto cartridge = xtl_cartridge(part);
 	if(!cartridge)
 		return nullptr;
-	if(!cartridge->continuous)
+	if(!cartridge->continuous) {
+		if(regardless)
+			return nullptr;
 		throw std::runtime_error("cartridge " + std::to_string(part) + " holds pre-sized labels, which this driver cannot print yet");
+	}
 	return find_tape(model, cartridge->mm, cartridge->heat_shrink);
 }
 
@@ -498,8 +528,10 @@ static void send_job(pappl_job_t* job, const pappl_pr_options_t& options, pappl_
 	pappl_pr_driver_data_t data;
 	papplPrinterGetDriverData(printer, &data);
 	const Tape* tape = tape_of(model, data.media_ready[0]);
+	Options how;
+	how.ignore_status = ignore_status_of(printer, options);
 	if(model.family == Family::Xtl && port.read)
-		if(const Tape* seen = ask_loaded_tape(port, model)) {
+		if(const Tape* seen = ask_loaded_tape(port, model, how.ignore_status)) {
 			if(seen != tape)
 				log(string("The printer has ") + seen->name + " tape loaded, not what it is set up for. Printing for " + seen->name + ".");
 			tape = seen;
@@ -507,13 +539,13 @@ static void send_job(pappl_job_t* job, const pappl_pr_options_t& options, pappl_
 	if(!tape)
 		throw std::runtime_error("the loaded media is not a tape this printer takes");
 
-	Options how;
 	how.cut = (options.finishings & PAPPL_FINISHINGS_TRIM) != 0 || !can_cut(model);
-	how.offset = offset_of(printer, options);
+	how.offset = offset_of(printer, options, model);
 	how.job_id = static_cast<std::uint32_t>(papplJobGetID(job));
 
 	log("Printing " + std::to_string(state.pages.size()) + (state.pages.size() == 1 ? " label on " : " labels on ") + tape->name + " tape" +
-	    (!can_cut(model) ? "" : how.cut ? ", cutting" : ", not cutting") + ", offset " + std::to_string(how.offset) + ".");
+	    (!can_cut(model) ? "" : how.cut ? ", cutting" : ", not cutting") + ", offset " + std::to_string(how.offset) +
+	    (how.ignore_status ? ", whatever the printer's status." : "."));
 	print(port, model, *tape, state.pages, how, log);
 }
 
@@ -554,7 +586,7 @@ static pappl_preason_t reasons_for(const Status& status) {
 		{no_cassette, PAPPL_PREASON_MEDIA_NEEDED}, {door_open, PAPPL_PREASON_COVER_OPEN}, {tape_jam, PAPPL_PREASON_MEDIA_JAM},
 		{out_of_tape, PAPPL_PREASON_MEDIA_EMPTY}, {tape_low, PAPPL_PREASON_MEDIA_LOW}, {cutter_jam, PAPPL_PREASON_MEDIA_JAM},
 		{no_power, PAPPL_PREASON_OTHER}, {head_hot, PAPPL_PREASON_OTHER}, {cassette_unreadable, PAPPL_PREASON_OTHER},
-		{printer_error, PAPPL_PREASON_OTHER},
+		{printer_error, PAPPL_PREASON_OTHER}, {something_odd, PAPPL_PREASON_OTHER},
 	};
 	unsigned reasons = PAPPL_PREASON_NONE;
 	for(const auto& [problem, reason] : table)
@@ -565,7 +597,8 @@ static pappl_preason_t reasons_for(const Status& status) {
 
 // Opening the device and waiting for an answer takes a while, and clients
 // ask often, so the printer is asked no more than this often. One that did
-// not answer is left alone for longer: each try costs ten seconds.
+// not answer is left alone for longer: each try holds the client up for the
+// two seconds an answer is waited for.
 constexpr int ask_every_s = 5;
 constexpr int ask_silent_every_s = 120;
 
@@ -596,6 +629,10 @@ static bool status(pappl_printer_t* printer) {
 	const Tape* seen = nullptr;
 	try {
 		const Port port = port_on(device, true);
+		// As before a job: finish any line a job that was cut short left
+		// half sent, or the request would be taken for part of it.
+		if(model->family == Family::Rhino)
+			rhino_wake(port);
 		answer = ask_status(port, *model);
 		if(answer.answered && model->family == Family::Xtl && !(answer.problems & no_cassette))
 			seen = ask_loaded_tape(port, *model);

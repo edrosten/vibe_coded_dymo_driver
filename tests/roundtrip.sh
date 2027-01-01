@@ -41,12 +41,11 @@ random.seed(20270101)
 # the whole 128-dot head.
 RHINO = {
 	"6": (128, 42, 38), "9": (128, 36, 50), "12": (128, 27, 68),
-	"19": (128, 7, 112), "24": (128, 0, 128),
+	"19": (128, 7, 112), "24": (128, 0, 127),
 }
-# Rhino 6500: PROTOCOL.md only says it differs "by a few dots". These are
-# the values in dymo.hpp, so this row checks the arithmetic and not the table.
+# Rhino 6500: the paragraph after that table, "For the 6500".
 RHINO6500 = {
-	"6": (128, 43, 38), "9": (128, 45, 50), "12": (128, 36, 68),
+	"6": (128, 41, 38), "9": (128, 39, 50), "12": (128, 32, 68),
 	"19": (128, 2, 112), "24": (128, 0, 128),
 }
 # XTL 300: the table under "Geometry": line dots, then "picture occupies".
@@ -55,34 +54,34 @@ XTL300 = {
 	"19": (224, 23, 182), "24": (256, 8, 241),
 	"6hs": (71, 15, 45), "12hs": (142, 26, 99), "24hs": (256, 8, 241),
 }
-# XTL 500: PROTOCOL.md gives only its N values. The line is the tape's full
-# width (its head is 672 dots), and first = line - N/2 - count/2, rounded
-# up, as in the XTL 300 table. N: 68, 98, 138, 220, 276, 477, 631. The
-# picture heights and the 54 mm heat-shrink row are from dymo.hpp.
+# XTL 500: the table after it, "The same for an XTL 500".
 XTL500 = {
-	"6": (71, 9, 56), "9": (104, 10, 90), "12": (142, 24, 99),
-	"19": (224, 23, 182), "24": (284, 26, 241), "41": (484, 25, 442),
-	"54": (632, 22, 590),
+	"6": (71, 9, 56), "9": (104, 10, 91), "12": (142, 24, 99),
+	"19": (224, 23, 182), "24": (284, 26, 241), "41": (484, 24, 443),
+	"54": (632, 20, 593),
 	"6hs": (71, 15, 45), "12hs": (142, 24, 99), "24hs": (284, 26, 241),
-	"54hs": (632, 30, 571),
+	"54hs": (632, 24, 586),
 }
-# Where the two 3-dot ticks of a Rhino chain mark start. PROTOCOL.md gives
-# 12 mm (32 and 93); the rest are from dymo.hpp.
+# Where the two 3-dot ticks of a Rhino chain mark start ("Chain mark ticks").
 CHAIN = {"6": (46, 79), "9": (39, 84), "12": (32, 93), "19": (16, 109), "24": (1, 125)}
 
-# name: (family, tapes, shortest label in lines, has a cut command)
+# name: (family, tapes, shortest label in lines, has a cut command, is told
+# beforehand whether to cut when a job ends)
 MODELS = {
-	"rhino6000plus": ("rhino", RHINO, 125, False),
-	"rhino6000": ("rhino", RHINO, 125, False),
-	"rhino6500": ("rhino", RHINO6500, 105, True),
-	"xtl300": ("xtl", XTL300, 0, False),
-	"xtl500": ("xtl", XTL500, 0, True),
+	"rhino6000plus": ("rhino", RHINO, 125, False, True),
+	"rhino6000": ("rhino", RHINO, 125, False, False),
+	"rhino6500": ("rhino", RHINO6500, 105, True, False),
+	"xtl300": ("xtl", XTL300, 0, False, False),
+	"xtl500": ("xtl", XTL500, 0, True, False),
 }
 
 RHINO_MARGIN = 75      # blank lines at each end of a label
 RHINO_TO_CUTTER = 55   # lines between the head and the blade
 XTL_FEED = 600         # 1/100 mm, continuous tape
 XTL_MARGIN = 152
+# The feed is sent as 16 bits. This many blank lines is the most whose
+# length, with the 6 mm on top, still fits; any more have to go as lines.
+XTL_MOST_FOLDED = (65535 - XTL_FEED) * 300 // 2540
 
 failures = 0
 checks = 0
@@ -132,6 +131,10 @@ def make(kind, across, lines=None):
 					grid[l][a] = 0
 		grid[5][0] = grid[54][across - 1] = 1
 		return grid
+	if kind.startswith("late"):
+		# A long blank run before the first dot: "late7670" has 7670 lines
+		# of it.
+		return [[0] * across for _ in range(int(kind[4:]))] + noise(6, across)
 	if kind == "narrow":
 		# An odd number of dots narrower than the band: tests the centring.
 		grid = noise(25, max(1, across - 7))
@@ -235,8 +238,10 @@ def crop(lines):
 
 def expect_job(model, tape_name, grids, mode, cut, offset):
 	"""For each label: (inked lines, leader, trailer, ending as a regex)."""
-	family, tapes, shortest, cutter = MODELS[model]
+	family, tapes, shortest, cutter, cut_mode = MODELS[model]
 	tape = tapes[tape_name]
+	# A printer that cuts when a job ends gets each label as a job of its own.
+	job_each = cut_mode and cut
 	want = []
 	for i, grid in enumerate(grids):
 		lines = expected(to_file_rows(grid, mode), mode, family, tape, offset)
@@ -247,11 +252,11 @@ def expect_job(model, tape_name, grids, mode, cut, offset):
 			cuts = cutter and cut
 			# After a cut 55 lines of blank tape are already past the head, so
 			# the leader is that much shorter. After a chain mark it is whole.
-			leader = RHINO_MARGIN - RHINO_TO_CUTTER if i == 0 or cuts else RHINO_MARGIN
+			leader = RHINO_MARGIN - RHINO_TO_CUTTER if i == 0 or cuts or job_each else RHINO_MARGIN
 			trailer = RHINO_MARGIN
-			if last or cuts:
+			if last or cuts or job_each:
 				trailer += max(0, shortest - (leader + len(lines) + RHINO_MARGIN)) + RHINO_TO_CUTTER
-				ending = "end cut" if cuts else "end of data"
+				ending = "end cut" if cuts else "end of data" if last else "end of job"
 			else:
 				ending = "end chain mark %d %d" % CHAIN[tape_name]
 			leader, trailer = leader + top, trailer + bottom
@@ -267,10 +272,12 @@ def expect_job(model, tape_name, grids, mode, cut, offset):
 				ending = "end separator"
 			if inked:
 				# Blank lines at the top go into the feed, in 1/100 mm at 300
-				# lines to the inch. Rounding either way is accepted.
-				feed = XTL_FEED + top * 2540 / 300
-				ending += ", feed (%d|%d), margin %d" % (int(feed), int(feed) + 1, XTL_MARGIN)
-				leader, trailer = 0, bottom
+				# lines to the inch, as far as it will hold them. Rounding
+				# either way is accepted, but not past 16 bits.
+				folded = min(top, XTL_MOST_FOLDED)
+				feed = XTL_FEED + folded * 2540 / 300
+				ending += ", feed (%d|%d), margin %d" % (int(feed), min(int(feed) + 1, 65535), XTL_MARGIN)
+				leader, trailer = top - folded, bottom
 			else:
 				ending += ", feed none, margin none"
 				leader, trailer = top, 0
@@ -315,6 +322,22 @@ def encode(case, model, tape_name, grids, mode, cut, offset):
 		return f.read()
 
 
+def refused(case, arguments):
+	"""dymoprint must turn these arguments down, say why, and write nothing."""
+	global checks
+	checks += 1
+	job = os.path.join(work, "refused.bin")
+	done = subprocess.run([dymoprint, "--output", job] + arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+	if done.returncode == 0:
+		fail(case, "dymoprint accepted it")
+	elif b"dymoprint:" not in done.stderr:
+		fail(case, "dymoprint stopped without saying why")
+	if os.path.exists(job):
+		if os.path.getsize(job):
+			fail(case, "dymoprint wrote %d bytes of a job it refused" % os.path.getsize(job))
+		os.remove(job)
+
+
 SUMMARY = re.compile(r"^label (\d+): width (\d+), lines (\d+), leader (\d+), trailer (\d+), (.*)$", re.M)
 
 
@@ -347,11 +370,13 @@ def compare(case, family, tape, want, status, text, labels):
 
 	line_dots = tape[0]
 	width = line_dots if family == "rhino" else 8 * ((line_dots + 7) // 8)
+	stated = False
 	for n, ((fields, got), (inked, leader, trailer, ending)) in enumerate(zip(labels, want), 1):
 		where = "%s, label %d" % (case, n)
-		# A wholly blank XTL label that comes before the width has been
-		# stated has no width to report.
-		if int(fields[1]) != width and not (family == "xtl" and not inked and int(fields[1]) == 0):
+		# An XTL job states its width with its first line that has dots in
+		# it, so wholly blank labels before that have no width to report.
+		stated = stated or bool(inked)
+		if int(fields[1]) != (width if family == "rhino" or stated else 0):
 			fail(where, "width %s, expected %d" % (fields[1], width))
 		if int(fields[2]) != len(got):
 			fail(where, "summary says %s lines, picture has %d" % (fields[2], len(got)))
@@ -372,8 +397,22 @@ def compare(case, family, tape, want, status, text, labels):
 				break
 
 
+def check_cut_mode(case, model, cut, job, text):
+	"""A 6000+ job file starts by setting the cutter mode, once. No other does."""
+	global checks
+	checks += 1
+	cut_mode = MODELS[model][4]
+	start = (b"\x1bp" + (b"0" if cut else b"1") if cut_mode else b"") + bytes(16) + b"\x1b"
+	if not job.startswith(start):
+		fail(case, "job starts %s, expected %s" % (job[:len(start)].hex(), start.hex()))
+	modes = re.findall(r"^cutter mode: (.*)$", text, re.M)
+	expect = [] if not cut_mode else ["cut"] if cut else ["chain marks"]
+	if modes != expect:
+		fail(case, "cutter modes set: %s, expected %s" % (modes, expect))
+
+
 def round_trip(model, tape_name, kinds, mode, cut=True, offset=0):
-	family, tapes, _, _ = MODELS[model]
+	family, tapes = MODELS[model][:2]
 	tape = tapes[tape_name]
 	case = "%s tape %s %s %s%s%s" % (model, tape_name, "+".join(kinds), mode, "" if cut else " no-cut", " offset %d" % offset if offset else "")
 	grids = [make(kind, tape[2]) for kind in kinds]
@@ -381,7 +420,10 @@ def round_trip(model, tape_name, kinds, mode, cut=True, offset=0):
 	if job is None:
 		return None
 	want = expect_job(model, tape_name, grids, mode, cut, offset)
-	compare(case, family, tape, want, *decode(family, job))
+	status, text, labels = decode(family, job)
+	compare(case, family, tape, want, status, text, labels)
+	if family == "rhino" and status == 0:
+		check_cut_mode(case, model, cut, job, text)
 	return job, want, case
 
 
@@ -457,7 +499,7 @@ def damage_xtl(job):
 
 SINGLES = ["random", "black", "one", "corners", "gaps", "narrow", "wide", "blank"]
 
-for model, (family, tapes, _, _) in MODELS.items():
+for model, (family, tapes, _, _, _) in MODELS.items():
 	for tape_name in tapes:
 		for kind in SINGLES:
 			round_trip(model, tape_name, [kind], "label")
@@ -482,14 +524,75 @@ if sent:
 	at = job.index(b"\x1b\x42")
 	spliced = b"\x1b\x58\x1b\x70\x31" + job[:16] + status_request + job[16:at] + status_request + job[at:] + b"\x1b\x56"
 	compare(case + ", with status requests", "rhino", tape, want, *decode("rhino", spliced, quiet=False))
-	# A 6000+ with cutting on gets every label as a job of its own.
+	# A host that can hear the printer sends a preamble on its own before
+	# its first request, and that may be followed at once by the job's.
+	compare(case + ", with a preamble before it", "rhino", tape, want, *decode("rhino", bytes(16) + job))
+	must_refuse("rhino, a preamble and a half", "rhino", bytes(8) + job)
+	# DYMO's software sets a 6000+'s cutter mode before every job, not only
+	# the first.
 	single = round_trip("rhino6000plus", "12", ["random"], "label")
 	if single:
-		# The first of them ends where the next one's preamble starts.
+		# The first job ends where the next one's preamble starts.
 		inked, leader, trailer, _ = single[1][0]
 		both = [(inked, leader, trailer, "end of job"), single[1][0]]
-		compare("rhino6000plus, two jobs one after the other", "rhino", tape, both, *decode("rhino", single[0] * 2))
+		status, text, labels = decode("rhino", single[0] * 2)
+		compare("rhino6000plus, two jobs each with its cutter mode", "rhino", tape, both, status, text, labels)
+		if re.findall(r"^cutter mode: (.*)$", text, re.M) != ["cut", "cut"]:
+			fail("rhino6000plus, two jobs each with its cutter mode", "the decoder did not report both modes")
 	damage_rhino(job)
+
+# More blank lines before the first dot than an XTL's feed command can hold,
+# and just as many as it can.
+for kind in ("late%d" % XTL_MOST_FOLDED, "late%d" % (XTL_MOST_FOLDED + 1), "late9000"):
+	round_trip("xtl300", "12", [kind], "page")
+	round_trip("xtl500", "54", ["blank", kind, "random"], "page", cut=False)
+round_trip("xtl300", "6hs", ["late9000"], "label")
+round_trip("rhino6000plus", "9", ["random", "late9000"], "label")
+
+# The test pattern covers the whole line, not only the part over the tape:
+# its first line is solid from one end to the other.
+for model, tape_name in (("rhino6000plus", "6"), ("rhino6500", "12"), ("xtl300", "24"), ("xtl500", "9")):
+	case = "%s tape %s test pattern" % (model, tape_name)
+	family, tapes = MODELS[model][:2]
+	checks += 1
+	done = subprocess.run([dymoprint, "--output", os.path.join(work, "job.bin"), "--model", model, "--tape", tape_name, "--test-pattern"],
+	                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+	if done.returncode != 0:
+		fail(case, "dymoprint failed: " + done.stderr.decode(errors="replace").strip())
+		continue
+	with open(os.path.join(work, "job.bin"), "rb") as f:
+		status, text, labels = decode(family, f.read())
+	if status != 0 or len(labels) != 1:
+		fail(case, "dymodecode made %d labels of it: %s" % (len(labels), text.strip().splitlines()[-1]))
+	elif [x for x, v in enumerate(labels[0][1][0]) if v] != list(range(tapes[tape_name][0])):
+		fail(case, "the first line is not solid across all %d dots" % tapes[tape_name][0])
+
+# What dymoprint must turn down. Each has a neighbour that is accepted, so
+# that a refusal is known to be for the reason meant.
+picture_file = os.path.join(work, "one.pbm")
+write_pnm(picture_file, [[1]], "P4")
+basic = ["--model", "xtl300", "--tape", "12"]
+for offset in ("-1024", "1024", "0"):
+	checks += 1
+	done = subprocess.run([dymoprint, "--output", os.path.join(work, "job.bin")] + basic + ["--offset", offset, picture_file],
+	                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+	if done.returncode != 0:
+		fail("dymoprint --offset " + offset, "refused: " + done.stderr.decode(errors="replace").strip())
+for offset in ("-1025", "1025", "3x", "", "1e2", "99999999999999999999"):
+	refused("dymoprint --offset '%s'" % offset, basic + ["--offset", offset, picture_file])
+refused("dymoprint --offset with no value", basic + [picture_file, "--offset"])
+refused("dymoprint --test-pattern with a picture", basic + ["--test-pattern", picture_file])
+refused("dymoprint --test-pattern with --offset", basic + ["--test-pattern", "--offset", "3"])
+refused("dymoprint -x", basic + ["-x", picture_file])
+refused("dymoprint -no-cut", basic + ["-no-cut", picture_file])
+refused("dymoprint --nonsense", basic + ["--nonsense", picture_file])
+refused("dymoprint --colour 13", ["--model", "rhino6000", "--colour", "13", picture_file])
+refused("dymoprint --status with --output", basic + ["--status"])
+refused("dymoprint with an unknown model", ["--model", "rhino9000", picture_file])
+refused("dymoprint with a tape the model does not take", ["--model", "xtl300", "--tape", "54", picture_file])
+refused("dymoprint with no model", [picture_file])
+refused("dymoprint with a picture that is not there", basic + [os.path.join(work, "missing.pbm")])
+os.remove(picture_file)
 
 sent = round_trip("xtl500", "54", ["random", "gaps", "black"], "label", cut=False)
 if sent:

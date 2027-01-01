@@ -685,6 +685,8 @@ inline optional<string> ask_rhino_version(const Port& port) {
 	if(length.empty())
 		return std::nullopt;
 	const Bytes text = read_exactly(port, length[0], reply_timeout_ms);
+	if(text.size() != length[0])
+		return std::nullopt;
 	return string(text.begin(), text.end());
 }
 
@@ -807,7 +809,7 @@ inline void print(const Port& port, const Model& model, const Tape& tape, const 
 	if(port.read)
 		rhino_wake(port);
 	if(model.cut_mode) {
-		if(port.read) {
+		if(port.read && !options.ignore_status) {
 			extended = wait_while_rhino_busy(port);
 			if(!extended)
 				log("No answer to the extended status request. Is this an original Rhino 6000?");

@@ -22,9 +22,20 @@ make app                           # build/dymo-printer-app
 ```
 
 The first `make app` builds PAPPL into `build/pappl` (a few minutes) and
-links it in statically. The Makefile changes one line of PAPPL's `system.c`
-in that copy: PAPPL 1.4.13 as released stops listening after every connection
-it accepts, for up to 30 seconds. `vendor/pappl` itself is left alone.
+links it in statically. The Makefile changes two lines of PAPPL in that copy;
+`vendor/pappl` itself is left alone.
+
+- `system.c`: PAPPL 1.4.13 as released stops listening after every connection
+  it accepts, for up to 30 seconds.
+- `device-usb.c`: PAPPL's USB read waits 10 seconds for a printer that has
+  nothing to say, then reports an error and throws away anything that did
+  arrive. The driver reads before every request, to clear out stale replies,
+  and usually there are none, so every status request would take 10 seconds.
+  In the copy a USB read gives up after 50 ms and returns what it got.
+  (Never run against a USB device; see the end.)
+
+If PAPPL is moved to another version and either line is no longer found,
+`make app` stops and says so.
 
 ## Install
 
@@ -148,13 +159,15 @@ printable width or narrower, at the printer's resolution, or send them with
 | --- | --- | --- |
 | `print-color-mode` | `monochrome` (default), `bi-level` | error diffusion (gamma 1/2.2, Jarvis-Judice-Ninke), or a plain cut at mid grey. Solid black and white are the same either way |
 | `finishings` | `trim`, `none` | cut after each label, or run the labels together with a mark between them. Only on printers with a cutter the computer can work: 6000+, 6500, XTL 500. Default `trim` |
-| `offset` | dots, default 0 | moves the picture across the tape, towards the right of the page, if the tape does not sit where DYMO's numbers say |
+| `offset` | dots, default 0, up to half the head either way | moves the picture across the tape, towards the right of the page, if the tape does not sit where DYMO's numbers say |
+| `ignore-status` | `true`, `false` (default) | send the job whatever the printer says about itself, as `dymoprint --force` does. For when this driver has the meaning of a status bit wrong. On an XTL it also lets a job through to a cartridge of pre-sized labels, printed as if it were the tape set as loaded |
 | `media` | a size name, or any size in range | the label's length. The width is taken from the loaded tape |
 
 Defaults are set on the web page ("Printing Defaults") or with `modify`:
 
 ```bash
 dymo-printer-app modify -d label -o offset=2
+dymo-printer-app modify -d label -o ignore-status=true
 ```
 
 Set the default for cutting on the web page only. `modify -o finishings=...`
@@ -215,21 +228,29 @@ being sent.
 | tape jammed, cutter jammed | `media-jam` |
 | out of tape | `media-empty` |
 | tape low | `media-low` |
-| battery too low, head too hot, cassette unreadable, other error | `other` |
+| battery too low, head too hot, cassette unreadable, other error, a fault this driver does not know | `other` |
 
-A printer that does not answer is left alone for two minutes. A job for a
-printer with a problem waits up to a minute for it to be put right, then
-fails.
+A printer that does not answer is left alone for two minutes.
+
+A job waits up to a minute, then fails, only for the conditions DYMO's own
+driver holds a job for: no cassette, door open, tape jammed, battery too low,
+printer error, or the printer being busy. The others are reported and the job
+is sent anyway. With `ignore-status` set nothing holds a job. A printer that
+does not answer at all is sent the job.
+
+Before its first request to a Rhino the program sends 16 zero bytes, as
+DYMO's driver does at the start of a job, to finish any line a job that was
+cut short left half sent.
 
 ## Known limits
 
 - Not tested on a printer. See below.
-- PAPPL's USB read waits 10 seconds for a printer that says nothing. An
-  original Rhino 6000 set up as a 6000+ would stall that long at the start of
-  each job; use the `dymo_rhino6000` driver for it.
-- PAPPL reads USB replies a packet at a time. A reply that is an exact
-  multiple of the packet size might be held back until that 10 second wait
-  runs out. None of the known replies is.
+- A request the printer does not answer is waited on for 2 seconds. An
+  original Rhino 6000 set up as a 6000+ would stall for about 4 seconds at the
+  start of each job; use the `dymo_rhino6000` driver for it.
+- The change to PAPPL's USB read (see Build) has not been run against a USB
+  device. It relies on libusb handing back whatever arrived when a read times
+  out, which is what its documentation says.
 - PAPPL's `usb://` only works for the printer-class interface. That is what
   these printers are believed to have.
 - A whole job is held in memory before anything is sent (a few megabytes for
@@ -271,6 +292,24 @@ Against a made-up two-way device (a test harness outside the repository):
 - A Rhino 6000+ job with two labels goes as two jobs with the status and
   cut-mode commands before them.
 - A printer that never answers: the job is sent anyway.
+
+Again on 2027-01-01 after the driver core changed (replies drained before
+each request, 16 zero bytes before a Rhino's first request, a 6000+'s cut
+mode sent for file output too, `ignore-status`), this time with the server
+unable to reach Avahi (`DBUS_SYSTEM_BUS_ADDRESS` pointed at nothing), so that
+nothing was announced and `cups-browsed` made no queues:
+
+- `file:` devices, `dymo_rhino6000plus` and `dymo_xtl300`, 12 mm: a PNG with
+  `print-scaling=none` decodes to the same picture as `dymoprint --page`
+  makes, on head dots 27 to 94 and pixels 26 to 124 as before. The Rhino file
+  starts `1B 70 30`.
+- `ignore-status` set and cleared with `modify` and seen on the web page; a
+  job's own value overrides the default.
+- The made-up two-way device: a status request is `00` x16 then `1B 41`; a
+  two-label 6000+ job is `00` x16, `1B 58`, `1B 70 30`, `1B 41`, then two
+  jobs with `1B 58` between; with `ignore-status` a job goes to a Rhino with
+  no cassette and to an XTL with its door open, without the status request; a
+  printer that never answers gets its two-label job in 6 seconds.
 
 Not tested: anything over USB, auto-add of a real printer, the udev rule, the
 systemd unit actually running, a job through a CUPS queue (so also Apple

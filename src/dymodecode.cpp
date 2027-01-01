@@ -38,6 +38,8 @@ static const char* usage = R"(usage: dymodecode --family rhino|xtl [options] [jo
 Reads standard input if no file is named. Each label gets one line on
 standard error:
   label 1: width 128, lines 40, leader 20, trailer 130, end of data
+and a Rhino job that sets the cutter mode gets "cutter mode: cut" or
+"cutter mode: chain marks" before the labels it applies to.
 Stops with an error at the first byte that is not a proper job.
 )";
 
@@ -225,8 +227,15 @@ static void decode_rhino(const Bytes& data, Output& output) {
 
 	if(data.empty())
 		fail(0, "no data");
-	if(data[0] != 0)
-		cerr << "warning: the job does not start with the " << rhino_preamble << " zero bytes of a preamble" << endl;
+	// A 6000+ is told its cutter mode, and any printer may be asked how it
+	// is, before the preamble. Anything that prints must come after one.
+	bool in_job = false;
+	const auto printing = [&](size_t where) {
+		if(!in_job)
+			cerr << "warning: at byte 0x" << hex(static_cast<unsigned>(where), 6) << " the job starts without the " << rhino_preamble
+			     << " zero bytes of a preamble" << endl;
+		in_job = true;
+	};
 
 	while(at < data.size()) {
 		const unsigned char b = data[at];
@@ -238,16 +247,20 @@ static void decode_rhino(const Bytes& data, Output& output) {
 			size_t zeros = 0;
 			while(at + zeros < data.size() && data[at + zeros] == 0)
 				zeros++;
-			if(zeros != rhino_preamble)
+			// A host that can hear the printer sends a preamble on its own
+			// before its first request, so two can come together.
+			if(zeros % rhino_preamble != 0)
 				fail(at, std::to_string(zeros) + " zero bytes where a command should be (a preamble is exactly " +
 				             std::to_string(rhino_preamble) + ")");
 			end_label("end of job");
 			trace(at, "00 x" + std::to_string(zeros), "preamble: start of a job");
+			in_job = true;
 			at += zeros;
 			tab = 0;
 			per_line = -1;
 		}
 		else if(b == SYN) {
+			printing(at);
 			if(per_line < 0)
 				fail(at, "a line (SYN) before any ESC D has said how many bytes it has");
 			if(per_line == 0) {
@@ -291,6 +304,7 @@ static void decode_rhino(const Bytes& data, Output& output) {
 				at += 2;
 			}
 			else if(c == 'E') {
+				printing(at);
 				trace(at, hex(data, at, 2), "cut");
 				end_label("end cut");
 				at += 2;
@@ -298,6 +312,8 @@ static void decode_rhino(const Bytes& data, Output& output) {
 			else if(c == 'B' || c == 'C' || c == 'D' || c == 'p') {
 				need(data, at, 3, string("ESC ") + static_cast<char>(c));
 				const int n = data[at + 2];
+				if(c != 'p')
+					printing(at);
 				if(c == 'B') {
 					if(n >= rhino_bytes)
 						fail(at, "dot tab " + std::to_string(n) + " is past the end of the " + std::to_string(rhino_bytes) + "-byte head");
@@ -319,6 +335,9 @@ static void decode_rhino(const Bytes& data, Output& output) {
 					if(n != '0' && n != '1')
 						fail(at, "cutter mode " + hex(n) + " is neither 30 (cut) nor 31 (chain marks)");
 					meaning = n == '0' ? "cutter mode: cut at the end of the job" : "cutter mode: chain marks, no cut";
+					// Part of the summary: it decides what "end of job" means
+					// for every label after it.
+					cerr << "cutter mode: " << (n == '0' ? "cut" : "chain marks") << endl;
 				}
 				trace(at, hex(data, at, 3), meaning);
 				at += 3;
